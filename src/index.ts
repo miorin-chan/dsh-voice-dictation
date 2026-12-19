@@ -1,3 +1,5 @@
+export { createVoiceDictation, type DictationAction, type DictationEditor } from './dictation.js'
+export { createRefinementStore, trackTranscription, type RetryRequest } from './refinement.js'
 export {
   Recording,
   RecordingError,

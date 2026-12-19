@@ -29,6 +29,9 @@ export interface SpeechTranscript {
   readonly text: string
   readonly audioSeconds: number
   readonly inferenceSeconds: number
+  readonly dictationRetry?: string
+  readonly dictationOriginal?: string
+  readonly dictationAdvisories?: readonly { before: string; after: string }[]
 }
 
 export interface SpeechRequest {
