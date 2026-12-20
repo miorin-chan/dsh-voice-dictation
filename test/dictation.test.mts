@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
-import { createVoiceDictation, insertTranscript, type SpeechTranscript } from '../dist/index.js'
+import { createRefinementStore, createVoiceDictation, insertTranscript, trackTranscription, type SpeechTranscript } from '../dist/index.js'
 
 const ticket = 'a'.repeat(64)
 const original = '  do not do it  '
@@ -8,6 +8,54 @@ const raw = { text: original, audioSeconds: 1, inferenceSeconds: 0.1, dictationR
 const refined = { text: '提交', dictationAdvisories: [{ before: 'not', after: '' }] }
 const request = { providerId: 'qwen3-asr-1.7b', language: 'auto', audioBase64: 'AQ==' }
 const range = { start: 4, end: 5 }
+
+test('opt-in local review retains only the exact accepted text, without an empty undo step or retry ticket', async t => {
+  const editor = {}, accepted = { start: 3, end: 5, revision: 1 }
+  const pending = trackTranscription({ retainText: true })
+  const plain = { ok: true, value: { text: '绘画' } }
+  const store = createRefinementStore({
+    revision: () => 1, replace: () => assert.fail('no edit'), retainText: true,
+    finalize: async (_editor, before, result) => { assert.equal(result, before); return result },
+  }, async () => Response.json(plain.value))
+  await pending.transcribe({}, t.signal, async () => plain)
+  store.accept(editor, accepted, pending.take('绘画'))
+  const unchanged = store.read(editor)!
+  assert.ok('showing' in unchanged && unchanged.original === unchanged.refined)
+  store.toggle(editor, unchanged)
+  assert.equal(store.read(editor), unchanged)
+  await pending.transcribe({}, t.signal, async () => plain)
+  assert.equal(pending.take('另一个词'), undefined)
+  store.publish(editor, { ...accepted, ticket, text: '绘画' })
+  const retry = store.read(editor)!
+  assert.ok('ticket' in retry)
+  await store.retry(editor, retry)
+  assert.deepEqual(store.read(editor), unchanged)
+})
+
+test('local review checks for a newer recording or edit after the final asynchronous step', async () => {
+  for (const event of ['recording', 'edit', 'ok']) {
+    const editor = {}
+    let started!: () => void, resolve!: (text: string) => void
+    const ready = new Promise<void>(done => { started = done })
+    const finish = new Promise<string>(done => { resolve = done })
+    let revision = 1, draft = '绘画'
+    const store = createRefinementStore<object, number>({
+      revision: () => revision,
+      replace: (_editor, { start, end }, text) => { draft = text; return { start, end, revision: ++revision } },
+      finalize: async () => { started(); return finish },
+    }, async () => Response.json({ text: draft }))
+    const retry = { start: 0, end: 2, revision, text: draft, ticket }
+    store.publish(editor, retry)
+    const work = store.retry(editor, retry)
+    await ready
+    if (event === 'recording') store.publish(editor)
+    if (event === 'edit') revision++
+    resolve('会话')
+    await work
+    assert.equal(draft, event === 'ok' ? '会话' : '绘画')
+    if (event !== 'ok') assert.equal(store.read(editor), undefined)
+  }
+})
 
 function editor(initial = 'leftXright', maxLength?: number) {
   let draft = initial

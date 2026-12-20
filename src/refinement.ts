@@ -54,7 +54,7 @@ function differences(value: unknown) {
   return items
 }
 
-function resultWithHints(result: unknown) {
+function resultWithHints(result: unknown, retainText: boolean) {
   if (!result || typeof result !== 'object' || !('ok' in result) || result.ok !== true || !('value' in result)) return
   const value = result.value
   if (!value || typeof value !== 'object' || !('text' in value) || typeof value.text !== 'string' || !value.text.trim()) return
@@ -63,14 +63,15 @@ function resultWithHints(result: unknown) {
   }
   const items = differences('dictationAdvisories' in value && value.dictationAdvisories)
   if ('dictationOriginal' in value && typeof value.dictationOriginal === 'string' && value.dictationOriginal.trim()) {
-    if (value.text === value.dictationOriginal) return
+    if (value.text === value.dictationOriginal && !retainText) return
     return { text: value.text, original: value.dictationOriginal, items }
   }
   if (items.length) return { text: value.text, items }
+  if (retainText) return { text: value.text, original: value.text, items }
 }
 
 // Keep the pending result through an insertion conflict. Consume it exactly once on commit.
-export function trackTranscription() {
+export function trackTranscription({ retainText = false } = {}) {
   let current: { signal: AbortSignal; hints?: ReturnType<typeof resultWithHints> } | undefined
   return {
     clear() { current = undefined },
@@ -79,7 +80,7 @@ export function trackTranscription() {
       current = run
       const result = await transcribe(request, signal, native)
       if (current === run && !signal.aborted) {
-        try { current.hints = resultWithHints(result) } catch { /* Optional metadata cannot invalidate speech. */ }
+        try { current.hints = resultWithHints(result, retainText) } catch { /* Optional metadata cannot invalidate speech. */ }
       }
       return result
     },
@@ -99,6 +100,10 @@ function versions<R>(range: Insertion<R>, original: string, refined: string, ite
 export function createRefinementStore<E extends object, R>(editor: {
   revision(actions: E): R
   replace(actions: E, range: Insertion<R>, text: string): Insertion<R> | undefined
+  /** Optional local review of a successful reply, including an unchanged transcript. */
+  finalize?(actions: E, original: string, result: string, signal: AbortSignal): Promise<string>
+  /** Keep the accepted span for local suggestions even when there is no edit to undo. */
+  retainText?: boolean
 }, request: RetryRequest = requestRetry) {
   const notices = new WeakMap<E, Notice<R>>()
   const listeners = new Set<() => void>()
@@ -116,7 +121,7 @@ export function createRefinementStore<E extends object, R>(editor: {
     else publish(actions)
   }
   function toggle(actions: E, notice: Versions<R>) {
-    if (notices.get(actions) !== notice) return
+    if (notices.get(actions) !== notice || notice.original === notice.refined) return
     if (editor.revision(actions) !== notice.revision) return publish(actions)
     const showing = notice.showing === 'refined' ? 'original' : 'refined'
     const range = editor.replace(actions, notice, notice[showing])
@@ -137,9 +142,17 @@ export function createRefinementStore<E extends object, R>(editor: {
       const value = await response.json()
       if (running.signal.aborted) return
       if (typeof value?.text !== 'string' || !value.text.trim()) throw new Error('No text')
-      if (value.text === text || editor.revision(actions) !== revision) return publish(actions)
-      const range = editor.replace(actions, notice, value.text)
-      publish(actions, range && versions(range, text, value.text, differences(value.dictationAdvisories)))
+      if (editor.revision(actions) !== revision) return publish(actions)
+      const result = editor.finalize ? await editor.finalize(actions, text, value.text, running.signal) : value.text
+      if (running.signal.aborted || notices.get(actions) !== pending) return
+      if (!result.trim()) throw new Error('No text')
+      if (editor.revision(actions) !== revision) return publish(actions)
+      if (result === text) {
+        const { start, end } = notice
+        return publish(actions, editor.retainText ? versions({ start, end, revision }, text, text, []) : undefined)
+      }
+      const range = editor.replace(actions, notice, result)
+      publish(actions, range && versions(range, text, result, differences(value.dictationAdvisories)))
     } catch {
       if (notices.get(actions) === pending) {
         publish(actions, editor.revision(actions) === revision ? { ...notice, failed: true } : undefined)
