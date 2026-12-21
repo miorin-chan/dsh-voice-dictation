@@ -9,8 +9,8 @@
 
 新接口在发布前使用[本地构建和链接](README.md#local-development)，先构建相邻的 Draft Match。
 消费插件把本包列为开发依赖，由客户端构建内联。
-沿用插件现有的 `createVoiceRuntime()` 实例，在 `remote.speech` 挂载和卸载时分别调用 `attach(speech)`、`detach(speech)`。
-可选的设置入口配对调用 `setOpenSettings(open)` 和 `clearOpenSettings(open)`。
+在客户端 `apply` 中调用一次 `connectVoice(ctx)`，把返回值作为 `runtime` 传给各个编辑器。
+它跟随可选的 `remote.speech` 服务、语音设置页和润色计划，并随 `ctx` 一起释放。语音服务挂载前不显示麦克风。
 录音使用浏览器默认麦克风。DSH 0.3.0-rc.4 的原生录音设备选择保存在原生界面内部。
 
 在客户端模块顶层绑定一次。`locale` 传当前界面语言，控件自带 DSH 八语文案。
@@ -74,9 +74,8 @@ return <VoiceControls voice={voice} />
 ## 可选口述润色
 
 录音只走 `remote.speech`。
-在客户端按[接入示例](README.md#optional-refinement)注册 `runtime.setRefinementPlan(readPlan)`，
-销毁时调用 `runtime.clearRefinementPlan(readPlan)`。
-`readPlan` 通过客户端 Cordis 事件 `miorin/dictation-refine/plan` 获取可选计划。
+`connectVoice` 通过客户端 Cordis 事件 `miorin/dictation-refine/plan` 获取可选计划，
+润色插件按 `VoiceRefinementPlan` 的签名应答，[声明示例](README.md#optional-refinement)见英文说明。
 钩子接收实际的 DSH `sessionId` 和 `workspaceId`，未知时省略。
 `scopeKey` 只用于本地隔离。
 

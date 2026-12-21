@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  createPassageRefinement, createVoiceDictation, createVoiceRuntime, insertTranscript, passageText, RecordingError,
+  createPassageRefinement, createVoiceDictation, insertTranscript, passageText, RecordingError, VoiceRuntime,
   type DictationAction, type DictationEditor, type RefinementOutcome, type SpeechRemote, type SpeechRequest,
   type SpeechTranscript, type VoiceDictation, type VoiceRefinement,
 } from '../dist/index.js'
@@ -26,7 +26,7 @@ function fixture() {
     async stop(seconds: number) { stopped++; assert.equal(seconds, 2); return Uint8Array.of(1) },
     amplitude: () => 0, async dispose() { disposed++ },
   }
-  const runtime = createVoiceRuntime(() => recording)
+  const runtime = new VoiceRuntime(() => recording)
   const provider = { id: 'selected', name: 'test', languages: ['zh'], location: 'cloud' as const, preparation: { phase: 'ready' } }
   const selection = { providerId: provider.id, language: 'zh' }
   const catalog = { providers: [provider], selection, maxDurationSeconds: 2, maxAudioBytes: 1 }

@@ -8,9 +8,6 @@ export interface DraftRange {
   readonly end: number
 }
 
-/** Alias preserved for consumers migrating from `DraftSelectionRange`. */
-export type DraftSelectionRange = DraftRange
-
 export type InsertResult =
   | {
       readonly kind: 'inserted'
@@ -24,15 +21,6 @@ export type InsertResult =
       readonly kind: 'overflow'
       readonly remaining: number
       readonly over: number
-    }
-  | { readonly kind: 'empty' }
-
-export type VoiceInsertOutcome =
-  | {
-      readonly kind: 'inserted'
-      readonly text: string
-      readonly inserted: string
-      readonly caret: number
     }
   | { readonly kind: 'empty' }
 
@@ -83,9 +71,6 @@ export function clampRange(range: DraftRange, length: number): DraftRange {
   const end = clampIndex(range.end, limit)
   return start <= end ? { start, end } : { start: end, end: start }
 }
-
-/** Alias preserved for consumers migrating from `clampSelectionRange`. */
-export const clampSelectionRange = clampRange
 
 /** Edit a draft by inserting `transcript`, reporting overflow or truncating when `max` is bounded. */
 export function insertTranscript(
@@ -160,20 +145,4 @@ export function insertTranscript(
 
 function splitsPair(text: string, index: number): boolean {
   return index > 0 && (text.codePointAt(index - 1) ?? 0) > 0xffff
-}
-
-/** Convenience unbounded insertion returning the updated caret offset. */
-export function insertVoiceTranscript(
-  draft: string,
-  transcript: string,
-  range: DraftSelectionRange,
-): VoiceInsertOutcome {
-  const outcome = insertTranscript(draft, transcript, range)
-  if (outcome.kind !== 'inserted') return { kind: 'empty' }
-  return {
-    kind: 'inserted',
-    text: outcome.text,
-    inserted: outcome.inserted,
-    caret: outcome.end,
-  }
 }

@@ -35,22 +35,18 @@ export {
 } from './capture.js'
 export {
   clampRange,
-  clampSelectionRange,
   insertTranscript,
-  insertVoiceTranscript,
   type DraftRange,
-  type DraftSelectionRange,
   type InsertResult,
-  type VoiceInsertOutcome,
 } from './insert-draft.js'
 export {
   VoiceRuntime,
-  createVoiceRuntime,
+  connectVoice,
+  type VoiceContext,
   type VoiceRefinementPlan,
   type VoiceRuntimeSnapshot,
 } from './runtime.js'
 export type {
-  RemoteResult,
   SpeechCatalog,
   SpeechProviderView,
   SpeechRemote,

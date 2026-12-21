@@ -112,6 +112,40 @@ export class VoiceRuntime {
   }
 }
 
-export function createVoiceRuntime(createRecording?: () => VoiceRecordingHandle): VoiceRuntime {
-  return new VoiceRuntime(createRecording)
+/** The parts of a Cordis Context used here. A local type keeps `@deepseek-ai/*` out of this package. */
+export interface VoiceContext {
+  get(name: string): any
+  serial(name: string, ...args: unknown[]): Promise<any>
+  inject(names: string[], mount: (scope: VoiceContext) => void): unknown
+  effect(run: () => () => void, label?: string): unknown
+}
+
+function isSpeechRemote(service: any): service is SpeechRemote {
+  return typeof service?.catalog === 'function' && typeof service.transcribe === 'function'
+}
+
+/** Create a runtime that follows DSH's optional voice services until `ctx` is disposed. */
+export function connectVoice(ctx: VoiceContext): VoiceRuntime {
+  const runtime = new VoiceRuntime()
+  ctx.effect(() => {
+    const readPlan: VoiceRefinementPlan = (sessionId, signal, workspaceId) =>
+      ctx.serial('miorin/dictation-refine/plan', sessionId, signal, workspaceId)
+    runtime.setRefinementPlan(readPlan)
+    return () => runtime.clearRefinementPlan(readPlan)
+  }, 'voice dictation: refinement plan')
+  ctx.inject(['remote.speech'], scope => {
+    // Cordis throws on `scope.remote` because only the leaf service is injected.
+    const speech = [scope.get('remote.speech'), scope.get('remote')?.speech].find(isSpeechRemote)
+    if (!speech) return
+    runtime.attach(speech)
+    scope.effect(() => () => runtime.detach(speech), 'voice dictation: speech service')
+  })
+  ctx.inject(['pluginNavigation'], scope => {
+    const navigation = scope.get('pluginNavigation')
+    if (typeof navigation?.openBundle !== 'function') return
+    const open = () => { navigation.openBundle('@deepseek-ai/dsh-experimental-voice-input-bundle') }
+    runtime.setOpenSettings(open)
+    scope.effect(() => () => runtime.clearOpenSettings(open), 'voice dictation: settings page')
+  })
+  return runtime
 }

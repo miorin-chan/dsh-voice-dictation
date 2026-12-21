@@ -2,142 +2,132 @@ import assert from 'node:assert/strict'
 import { readdir, readFile } from 'node:fs/promises'
 import test from 'node:test'
 import {
-  Recording,
-  RecordingError,
-  VoiceRuntime,
-  clampRange,
-  clampSelectionRange,
-  createVoiceRuntime,
-  encodeAudioBase64,
-  encodeWave,
-  insertTranscript,
-  insertVoiceTranscript,
-  type SpeechRemote,
+  Recording, VoiceRuntime, connectVoice, encodeAudioBase64, encodeWave, type SpeechRemote, type VoiceContext,
 } from '../dist/index.js'
+import { refinementMessages, voiceMessages } from '../dist/react.js'
 
-test('encodeWave writes canonical 16 kHz mono PCM16 RIFF/WAVE bytes and encodeAudioBase64 round-trips', () => {
-  const wave = encodeWave(new Float32Array([-1.5, -1, 0, 0.5, 1.5]))
-  assert.equal(wave.byteLength, 44 + 10)
-  const view = new DataView(wave.buffer, wave.byteOffset, wave.byteLength)
-  assert.equal(new TextDecoder().decode(wave.subarray(0, 4)), 'RIFF')
-  assert.equal(new TextDecoder().decode(wave.subarray(8, 12)), 'WAVE')
-  assert.equal(view.getUint32(24, true), 16000)
-  assert.equal(view.getUint16(22, true), 1)
-  assert.equal(view.getUint16(34, true), 16)
-  assert.equal(view.getInt16(44, true), -32768)
-  assert.equal(view.getInt16(46, true), -32768)
-  assert.equal(view.getInt16(48, true), 0)
-  assert.equal(view.getInt16(50, true), 16384)
-  assert.equal(view.getInt16(52, true), 32767)
-
-  const b64 = encodeAudioBase64(wave)
-  assert.deepEqual(new Uint8Array(Buffer.from(b64, 'base64')), wave)
+test('encodeWave writes 16 kHz mono PCM16 with a RIFF header and clamped samples', () => {
+  for (const samples of [[], [-2.5, -1, -0.25, 0, 0.25, 0.5, 1, 3.2]]) {
+    const wave = encodeWave(new Float32Array(samples))
+    const view = new DataView(wave.buffer, wave.byteOffset, wave.byteLength)
+    const ascii = (start: number, end: number) => new TextDecoder().decode(wave.subarray(start, end))
+    assert.equal(wave.byteLength, 44 + samples.length * 2)
+    assert.deepEqual([ascii(0, 4), ascii(8, 16), ascii(36, 40)], ['RIFF', 'WAVEfmt ', 'data'])
+    assert.equal(view.getUint32(4, true), wave.byteLength - 8)
+    assert.equal(view.getUint32(16, true), 16, 'format chunk size')
+    assert.equal(view.getUint16(20, true), 1, 'PCM')
+    assert.equal(view.getUint16(22, true), 1, 'channels')
+    assert.equal(view.getUint32(24, true), 16000, 'sample rate')
+    assert.equal(view.getUint32(28, true), 32000, 'byte rate')
+    assert.equal(view.getUint16(32, true), 2, 'block size')
+    assert.equal(view.getUint16(34, true), 16, 'bits per sample')
+    assert.equal(view.getUint32(40, true), samples.length * 2)
+    assert.deepEqual(samples.map((_, index) => view.getInt16(44 + index * 2, true)),
+      samples.length ? [-32768, -32768, -8192, 0, 8192, 16384, 32767, 32767] : [])
+    assert.deepEqual(new Uint8Array(Buffer.from(encodeAudioBase64(wave), 'base64')), wave)
+  }
 })
 
-test('VoiceRuntime tracks speech attachment, settings opener, and unavailable fallbacks', async () => {
-  const runtime = createVoiceRuntime()
+const catalog = {
+  providers: [], selection: { providerId: 'local', language: 'auto' }, maxAudioBytes: 1024, maxDurationSeconds: 60,
+}
+const speech: SpeechRemote = {
+  catalog: async () => ({ ok: true, value: catalog }),
+  transcribe: async () => ({ ok: true, value: { text: 'hello', audioSeconds: 1, inferenceSeconds: 0.2 } }),
+}
+const unavailable = { ok: false, error: { code: 'unavailable', message: 'Voice input is unavailable' } }
+
+test('VoiceRuntime forwards to the attached service and reports unavailable without one', async () => {
+  const runtime = new VoiceRuntime()
+  const { signal } = new AbortController()
+  const seen: unknown[] = []
   let notifications = 0
-  const unsubscribe = runtime.subscribe(() => { notifications += 1 })
-
-  assert.deepEqual(runtime.getSnapshot(), { available: false, canOpenSettings: false })
-  assert.equal((await runtime.catalog()).ok, false)
-  assert.equal((await runtime.transcribe({ audioBase64: 'AA==' })).ok, false)
+  const unsubscribe = runtime.subscribe(() => { notifications++ })
   assert.ok(runtime.createRecording() instanceof Recording)
+  assert.deepEqual(await runtime.catalog(), unavailable)
+  assert.deepEqual(await runtime.transcribe({ audioBase64: 'AA==' }), unavailable)
 
-  const speech: SpeechRemote = {
-    async catalog() {
-      return {
-        ok: true,
-        value: {
-          providers: [],
-          selection: { providerId: 'local', language: 'auto' },
-          maxAudioBytes: 1024,
-          maxDurationSeconds: 60,
-        },
-      }
-    },
-    async transcribe() {
-      return { ok: true, value: { text: 'hello', audioSeconds: 1, inferenceSeconds: 0.2 } }
+  const service: SpeechRemote = { ...speech, transcribe: (...args) => { seen.push(args); return speech.transcribe(...args) } }
+  runtime.attach(service)
+  assert.deepEqual(await runtime.catalog(), { ok: true, value: catalog })
+  assert.equal((await runtime.transcribe({ audioBase64: 'AA==' }, signal)).ok, true)
+  assert.deepEqual(seen, [[{ audioBase64: 'AA==' }, signal]])
+
+  runtime.detach({ ...service })
+  assert.equal(runtime.getSnapshot().available, true, 'another service cannot detach this one')
+  runtime.detach(service)
+  assert.equal(runtime.getSnapshot().available, false)
+  assert.equal(notifications, 2)
+  unsubscribe()
+})
+
+/** Services mount and unmount as in Cordis: each `inject` scope runs its cleanups on unmount. */
+function host() {
+  const services: Record<string, unknown> = {}
+  const mounts = new Map<string, (scope: VoiceContext) => void>()
+  const calls: unknown[][] = []
+  function scope() {
+    const cleanups: (() => void)[] = []
+    const ctx: VoiceContext = {
+      get: name => services[name],
+      serial: async (...args) => { calls.push(args); return undefined },
+      inject([name], mount) { mounts.set(name, mount) },
+      effect(run) { cleanups.push(run()) },
+    }
+    return { ctx, dispose: () => { for (const cleanup of cleanups) cleanup() } }
+  }
+  return {
+    ...scope(), calls,
+    mount(name: string, provided: Record<string, unknown>) {
+      Object.assign(services, provided)
+      const child = scope()
+      mounts.get(name)!(child.ctx)
+      return child.dispose
     },
   }
+}
 
-  runtime.attach(speech)
-  assert.deepEqual(runtime.getSnapshot(), { available: true, canOpenSettings: false })
-  assert.equal(notifications, 1)
-  assert.equal((await runtime.catalog()).ok, true)
-  assert.equal((await runtime.transcribe({ audioBase64: 'AA==' })).ok, true)
-
-  let opened = 0
-  const open = (): void => { opened += 1 }
-  runtime.setOpenSettings(open)
-  assert.deepEqual(runtime.getSnapshot(), { available: true, canOpenSettings: true })
-  runtime.openSettings()
-  assert.equal(opened, 1)
-
-  runtime.clearOpenSettings(() => {})
-  assert.equal(runtime.getSnapshot().canOpenSettings, true)
-  runtime.clearOpenSettings(open)
-  assert.equal(runtime.getSnapshot().canOpenSettings, false)
-
-  runtime.detach({ ...speech })
-  assert.equal(runtime.getSnapshot().available, true)
-  runtime.detach(speech)
+test('connectVoice follows the speech service, whichever way the host exposes it', async () => {
+  const { ctx, mount } = host()
+  const runtime = connectVoice(ctx)
+  for (const services of [
+    { 'remote.speech': speech },
+    { 'remote.speech': undefined, remote: { speech } },
+  ]) {
+    assert.equal(runtime.getSnapshot().available, false)
+    const unmount = mount('remote.speech', services)
+    assert.deepEqual(await runtime.catalog(), { ok: true, value: catalog })
+    unmount()
+  }
   assert.equal(runtime.getSnapshot().available, false)
-  unsubscribe()
-
-  const direct = new VoiceRuntime()
-  assert.equal(direct.getSnapshot().available, false)
+  mount('remote.speech', { 'remote.speech': { catalog: speech.catalog }, remote: undefined })
+  assert.equal(runtime.getSnapshot().available, false, 'an incomplete service is ignored')
 })
 
-test('insertTranscript and insertVoiceTranscript handle CJK, Latin, punctuation, overflow, and truncation', () => {
-  assert.deepEqual(clampRange({ start: 10, end: 2 }, 5), { start: 2, end: 5 })
-  assert.deepEqual(clampSelectionRange({ start: -3, end: Number.NaN }, 5), { start: 0, end: 0 })
-
-  assert.deepEqual(insertTranscript('hello', '   ', { start: 5, end: 5 }, 100), { kind: 'empty' })
-  assert.deepEqual(insertVoiceTranscript('hello', 'world', { start: 5, end: 5 }), {
-    kind: 'inserted',
-    text: 'hello world',
-    inserted: ' world',
-    caret: 11,
-  })
-  assert.deepEqual(insertVoiceTranscript('你好', '世界', { start: 2, end: 2 }), {
-    kind: 'inserted',
-    text: '你好世界',
-    inserted: '世界',
-    caret: 4,
-  })
-  assert.deepEqual(insertVoiceTranscript('hello', 'world', { start: 5, end: 5 }), {
-    kind: 'inserted',
-    text: 'hello world',
-    inserted: ' world',
-    caret: 11,
-  })
-  assert.deepEqual(insertVoiceTranscript('hello,', 'world', { start: 5, end: 5 }), {
-    kind: 'inserted',
-    text: 'hello world,',
-    inserted: ' world',
-    caret: 11,
-  })
-
-  const overflow = insertTranscript('abc', 'defgh', { start: 3, end: 3 }, 6)
-  assert.deepEqual(overflow, { kind: 'overflow', remaining: 3, over: 3 })
-
-  const truncated = insertTranscript('abc', 'defgh', { start: 3, end: 3 }, 6, { truncate: true })
-  assert.deepEqual(truncated, {
-    kind: 'inserted',
-    text: 'abc de',
-    inserted: ' de',
-    start: 3,
-    end: 6,
-    truncated: 3,
-  })
-
-  const err = new RecordingError('permission')
-  assert.equal(err.kind, 'permission')
-  assert.equal(err.name, 'RecordingError')
+test('connectVoice opens the voice bundle settings while navigation is available', () => {
+  const { ctx, mount } = host()
+  const runtime = connectVoice(ctx)
+  const opened: string[] = []
+  mount('pluginNavigation', { pluginNavigation: {} })
+  assert.equal(runtime.getSnapshot().canOpenSettings, false, 'navigation without openBundle is ignored')
+  const unmount = mount('pluginNavigation', { pluginNavigation: { openBundle: (id: string) => opened.push(id) } })
+  assert.equal(runtime.getSnapshot().canOpenSettings, true)
+  runtime.openSettings()
+  unmount()
+  runtime.openSettings()
+  assert.deepEqual(opened, ['@deepseek-ai/dsh-experimental-voice-input-bundle'])
+  assert.equal(runtime.getSnapshot().canOpenSettings, false)
 })
 
-import { refinementMessages, voiceMessages } from '../dist/react.js'
+test('connectVoice reads the refinement plan until its context is disposed', async () => {
+  const { ctx, calls, dispose } = host()
+  const runtime = connectVoice(ctx)
+  const { signal } = new AbortController()
+  assert.equal(await runtime.refinementPlan?.('session', signal, 'workspace'), undefined)
+  assert.deepEqual(calls, [['miorin/dictation-refine/plan', 'session', signal, 'workspace']])
+  dispose()
+  assert.equal(runtime.refinementPlan, undefined)
+})
 
 test('all eight DSH locales define complete voice and refinement labels', () => {
   const keys = Object.keys(voiceMessages('en')).sort()

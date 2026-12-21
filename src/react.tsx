@@ -1,6 +1,6 @@
 import type { ComponentType, RefObject } from 'react'
 import { createVoiceDictation, type DictationEditor, type VoiceDictation, type VoiceState } from './dictation.js'
-import { createVoiceRuntime, type VoiceRuntime } from './runtime.js'
+import { VoiceRuntime } from './runtime.js'
 import { voiceMessages, type VoiceMessages } from './messages.js'
 import {
   createRefinementControls, refinementMessages,
@@ -46,7 +46,7 @@ export interface VoiceView extends VoiceDictation {
   rowRef: RefObject<HTMLDivElement | null>
 }
 
-const unavailable = createVoiceRuntime()
+const unavailable = new VoiceRuntime()
 const compact: RefinementButtonStyle = { flex: 'none', width: 28, padding: 0 }
 const round: RefinementButtonStyle = { flex: 'none', width: 32, height: 32, padding: 0, borderRadius: '50%', background: 'var(--dsw-specific-selector)' }
 const secondary = { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' }

@@ -41,9 +41,6 @@ export type SpeechRemoteResult<T> =
   | { readonly ok: true; readonly value: T }
   | { readonly ok: false; readonly error: { readonly code?: string; readonly message: string; readonly details?: unknown } }
 
-/** Alias preserved for consumers migrating from `RemoteResult`. */
-export type RemoteResult<T> = SpeechRemoteResult<T>
-
 export interface SpeechRemote {
   catalog(): Promise<SpeechRemoteResult<SpeechCatalog>>
   transcribe(request: SpeechRequest, signal?: AbortSignal): Promise<SpeechRemoteResult<SpeechTranscript>>

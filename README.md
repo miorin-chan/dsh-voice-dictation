@@ -19,9 +19,9 @@ pnpm --dir ../../packages/dsh-voice-dictation install --frozen-lockfile
 pnpm add -D @miorin/dsh-voice-dictation@link:../../packages/dsh-voice-dictation
 ```
 
-Keep the plugin's `createVoiceRuntime()` bridge.
-Attach and detach the optional `remote.speech` service with `runtime.attach(speech)` and `runtime.detach(speech)`.
-Pair `setOpenSettings(open)` with `clearOpenSettings(open)`.
+Call `connectVoice(ctx)` once in the Client's `apply` and pass the result to every editor as `runtime`.
+It follows the optional `remote.speech` service, the voice settings page and the refinement plan,
+and releases them with `ctx`. The microphone stays hidden until the speech service mounts.
 The recorder uses the browser's default microphone.
 DSH 0.3.0-rc.4 keeps its microphone choice in the native UI.
 Bind controls once at module scope and pass the current UI language as `locale`.
@@ -89,25 +89,19 @@ Change `scopeKey` when the target changes.
 
 ## Optional refinement
 
-Use `remote.speech` directly for recognition. Register the optional plan reader once in the Client.
+`connectVoice` reads the plan through the Client event `miorin/dictation-refine/plan`.
 Pass the actual DSH `sessionId` and `workspaceId` when known.
 Omit missing identifiers. `scopeKey` identifies the local editor and stays local.
+A refinement plugin answers the event with the `VoiceRefinementPlan` signature:
 
 ```ts
-import type { VoiceRefinement, VoiceRefinementPlan } from '@miorin/dsh-voice-dictation'
+import type { VoiceRefinementPlan } from '@miorin/dsh-voice-dictation'
 
 declare module '@deepseek-ai/cordis' {
   interface Events {
-    'miorin/dictation-refine/plan'(sessionId: string, signal: AbortSignal, workspaceId?: string): Promise<VoiceRefinement | undefined>
+    'miorin/dictation-refine/plan': VoiceRefinementPlan
   }
 }
-
-const readPlan: VoiceRefinementPlan = (sessionId, signal, workspaceId) =>
-  ctx.serial('miorin/dictation-refine/plan', sessionId, signal, workspaceId)
-ctx.effect(() => {
-  runtime.setRefinementPlan(readPlan)
-  return () => runtime.clearRefinementPlan(readPlan)
-})
 ```
 
 The controller reads the optional plan in parallel with transcription.

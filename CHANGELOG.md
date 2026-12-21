@@ -10,6 +10,10 @@ All notable changes to `@miorin/dsh-voice-dictation` will be documented in this 
 - **Breaking:** `DictationAction.versions` is replaced by `diff`.
   `createVoiceControls` and `createRefinementControls` take `createPortal` as their third argument,
   and `RefinementControls` requires `toggle`, `review` and `editor`.
+- `connectVoice(ctx)` follows the speech service, the voice settings page and the refinement plan in one call.
+- **Breaking:** `createVoiceRuntime` is replaced by `connectVoice` or `new VoiceRuntime()`.
+  The aliases `clampSelectionRange`, `DraftSelectionRange`, `insertVoiceTranscript`, `VoiceInsertOutcome`
+  and `RemoteResult` are removed. Use `clampRange`, `DraftRange`, `insertTranscript` and `SpeechRemoteResult`.
 
 ## 0.1.0 — 2026-12-10
 
