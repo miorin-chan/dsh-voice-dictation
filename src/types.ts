@@ -29,9 +29,6 @@ export interface SpeechTranscript {
   readonly text: string
   readonly audioSeconds: number
   readonly inferenceSeconds: number
-  readonly dictationRetry?: string
-  readonly dictationOriginal?: string
-  readonly dictationAdvisories?: readonly { before: string; after: string }[]
 }
 
 export interface SpeechRequest {
@@ -42,7 +39,7 @@ export interface SpeechRequest {
 
 export type SpeechRemoteResult<T> =
   | { readonly ok: true; readonly value: T }
-  | { readonly ok: false; readonly error: { readonly code?: string; readonly message: string } }
+  | { readonly ok: false; readonly error: { readonly code?: string; readonly message: string; readonly details?: unknown } }
 
 /** Alias preserved for consumers migrating from `RemoteResult`. */
 export type RemoteResult<T> = SpeechRemoteResult<T>

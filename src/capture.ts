@@ -216,7 +216,8 @@ export class Recording implements VoiceRecordingHandle {
       try {
         recorder.stop()
       } catch {
-        // Recorder already stopped.
+        await this.dispose()
+        throw new RecordingError('interrupted')
       }
       await stopped
     }
@@ -332,7 +333,13 @@ export class Recording implements VoiceRecordingHandle {
       throw new RecordingError('unavailable')
     }
 
-    const recorder = new Recorder(stream)
+    let recorder: MediaRecorder
+    try {
+      recorder = new Recorder(stream)
+    } catch {
+      await this.dispose()
+      throw new RecordingError('unavailable')
+    }
     const chunks: Blob[] = []
     this.chunks = chunks
     this.recorder = recorder

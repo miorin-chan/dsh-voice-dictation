@@ -70,12 +70,12 @@ export class VoiceRuntime {
 
   getSnapshot = (): VoiceRuntimeSnapshot => this.snapshot
 
-  catalog(): Promise<SpeechRemoteResult<SpeechCatalog>> {
+  async catalog(): Promise<SpeechRemoteResult<SpeechCatalog>> {
     if (this.speech === null) return Promise.resolve(unavailableResult())
     return this.speech.catalog()
   }
 
-  transcribe(request: SpeechRequest, signal?: AbortSignal): Promise<SpeechRemoteResult<SpeechTranscript>> {
+  async transcribe(request: SpeechRequest, signal?: AbortSignal): Promise<SpeechRemoteResult<SpeechTranscript>> {
     if (this.speech === null) return Promise.resolve(unavailableResult())
     return this.speech.transcribe(request, signal)
   }

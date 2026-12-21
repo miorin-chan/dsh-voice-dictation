@@ -1,219 +1,178 @@
+/// <reference lib="es2024.promise" />
 import assert from 'node:assert/strict'
-import { test, type TestContext } from 'node:test'
-import { createRefinementStore, createVoiceDictation, insertTranscript, trackTranscription, type SpeechTranscript } from '../dist/index.js'
+import { test } from 'node:test'
+import {
+  createVoiceDictation, createVoiceRuntime, insertTranscript, RecordingError,
+  type DictationEditor, type SpeechRemote, type SpeechRequest, type SpeechTranscript,
+} from '../dist/index.js'
 
-const ticket = 'a'.repeat(64)
-const original = '  do not do it  '
-const raw = { text: original, audioSeconds: 1, inferenceSeconds: 0.1, dictationRetry: ticket }
-const refined = { text: '提交', dictationAdvisories: [{ before: 'not', after: '' }] }
-const request = { providerId: 'qwen3-asr-1.7b', language: 'auto', audioBase64: 'AQ==' }
-const range = { start: 4, end: 5 }
+const original = '先别提交，等我确认'
+const success = (text = original) => ({ ok: true as const, value: { text, audioSeconds: 1, inferenceSeconds: 0.1 } })
 
-test('opt-in local review retains only the exact accepted text, without an empty undo step or retry ticket', async t => {
-  const editor = {}, accepted = { start: 3, end: 5, revision: 1 }
-  const pending = trackTranscription({ retainText: true })
-  const plain = { ok: true, value: { text: '绘画' } }
-  const store = createRefinementStore({
-    revision: () => 1, replace: () => assert.fail('no edit'), retainText: true,
-    finalize: async (_editor, before, result) => { assert.equal(result, before); return result },
-  }, async () => Response.json(plain.value))
-  await pending.transcribe({}, t.signal, async () => plain)
-  store.accept(editor, accepted, pending.take('绘画'))
-  const unchanged = store.read(editor)!
-  assert.ok('showing' in unchanged && unchanged.original === unchanged.refined)
-  store.toggle(editor, unchanged)
-  assert.equal(store.read(editor), unchanged)
-  await pending.transcribe({}, t.signal, async () => plain)
-  assert.equal(pending.take('另一个词'), undefined)
-  store.publish(editor, { ...accepted, ticket, text: '绘画' })
-  const retry = store.read(editor)!
-  assert.ok('ticket' in retry)
-  await store.retry(editor, retry)
-  assert.deepEqual(store.read(editor), unchanged)
-})
-
-test('local review checks for a newer recording or edit after the final asynchronous step', async () => {
-  for (const event of ['recording', 'edit', 'ok']) {
-    const editor = {}
-    let started!: () => void, resolve!: (text: string) => void
-    const ready = new Promise<void>(done => { started = done })
-    const finish = new Promise<string>(done => { resolve = done })
-    let revision = 1, draft = '绘画'
-    const store = createRefinementStore<object, number>({
-      revision: () => revision,
-      replace: (_editor, { start, end }, text) => { draft = text; return { start, end, revision: ++revision } },
-      finalize: async () => { started(); return finish },
-    }, async () => Response.json({ text: draft }))
-    const retry = { start: 0, end: 2, revision, text: draft, ticket }
-    store.publish(editor, retry)
-    const work = store.retry(editor, retry)
-    await ready
-    if (event === 'recording') store.publish(editor)
-    if (event === 'edit') revision++
-    resolve('会话')
-    await work
-    assert.equal(draft, event === 'ok' ? '会话' : '绘画')
-    if (event !== 'ok') assert.equal(store.read(editor), undefined)
+function fixture() {
+  let draft = '前X后', range = { start: 1, end: 2 }
+  let disposed = 0, stopped = 0
+  const recording = {
+    async start(_interrupt?: (error: RecordingError) => void) {},
+    async stop(seconds: number) { stopped++; assert.equal(seconds, 2); return Uint8Array.of(1) },
+    amplitude: () => 0, async dispose() { disposed++ },
   }
-})
-
-function editor(initial = 'leftXright', maxLength?: number) {
-  let draft = initial
-  let writes = 0
-  const overflows: number[] = []
-  const voice = createVoiceDictation({
-    getDraft: () => draft,
-    maxLength,
-    onOverflow: over => overflows.push(over),
+  const runtime = createVoiceRuntime(() => recording)
+  const provider = { id: 'selected', name: 'test', languages: ['zh'], location: 'cloud' as const, preparation: { phase: 'ready' } }
+  const selection = { providerId: provider.id, language: 'zh' }
+  const catalog = { providers: [provider], selection, maxDurationSeconds: 2, maxAudioBytes: 1 }
+  const speech: SpeechRemote = { async catalog() { return { ok: true, value: catalog } }, async transcribe() { return success() } }
+  runtime.attach(speech)
+  const editor: DictationEditor = {
+    getDraft: () => draft, getRange: () => range,
     insertText(text, options) {
-      const result = insertTranscript(draft, text, options.range ?? range, maxLength, options)
-      if (result.kind === 'inserted') {
-        draft = result.text
-        writes++
-      }
+      const result = insertTranscript(draft, text, options.range, editor.maxLength, options)
+      if (result.kind === 'inserted') draft = result.text
       return result
     },
-  })
-  return { voice, overflows, read: () => draft, writes: () => writes, edit(text: string) { draft = text; voice.sync() } }
+  }
+  const voice = createVoiceDictation(runtime, () => editor)
+  return {
+    voice, editor, speech, runtime, catalog, provider, recording,
+    disposed: () => disposed, stopped: () => stopped,
+    edit(text: string, selection = range) { draft = text; range = selection; voice.sync() },
+  }
 }
 
-function browser(t: TestContext, send: (url: URL, init: RequestInit) => Promise<Response>) {
-  Object.defineProperty(globalThis, 'document', { value: { baseURI: 'https://example.invalid/dsh/' }, configurable: true })
-  t.after(() => { Reflect.deleteProperty(globalThis, 'document') })
-  return t.mock.method(globalThis, 'fetch', send)
-}
+test('automatic stop and a double click only send once, retry uses the recorded selection and destination', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { voice, catalog, speech, editor, disposed, stopped } = fixture()
+  const requests: SpeechRequest[] = []
+  const failed = Promise.withResolvers<void>()
+  voice.subscribe(() => { if (voice.getSnapshot().phase === 'notice') failed.resolve() })
+  speech.transcribe = async request => {
+    requests.push(request)
+    if (requests.length === 1) throw new Error('offline')
+    return success()
+  }
+  await Promise.all([voice.start(), voice.start()])
+  assert.equal(voice.getSnapshot().phase, 'recording')
+  catalog.selection.providerId = 'another'
+  t.mock.timers.tick(2000)
+  await voice.stop()
+  await failed.promise
+  assert.equal(stopped(), 1)
+  assert.equal(disposed(), 1)
+  assert.equal(requests.length, 1)
+  assert.equal(editor.getDraft(), '前X后')
+  await Promise.all([voice.retry(), voice.retry()])
+  assert.deepEqual(requests, Array(2).fill({ providerId: 'selected', language: 'zh', audioBase64: 'AQ==' }))
+  assert.equal(editor.getDraft(), `前${original}后`)
+  assert.equal(voice.getSnapshot().phase, 'idle')
+})
 
-function speech(value: SpeechTranscript) {
-  return { transcribe: async () => ({ ok: true as const, value }) }
-}
-
-test('manual refinement submits only the exact transcript, while insertion and history own boundary spaces', async t => {
-  const { voice, read } = editor()
-  const actions: (string | undefined)[] = []
-  const stop = voice.subscribe(() => actions.push(voice.getSnapshot()?.kind))
-  const fetch = browser(t, async (url, init) => {
-    assert.equal(url.pathname, '/dsh/api/dictation-refine/retry')
-    assert.deepEqual(JSON.parse(String(init.body)), { ticket, text: original })
-    return Response.json(refined)
-  })
-  await voice.transcribe(speech(raw), request, t.signal)
-  assert.equal(voice.getSnapshot(), undefined)
-  voice.insert(original.trim(), { range })
-  assert.equal(read(), 'left do not do it right')
-  const work = voice.apply()
-  assert.equal(voice.getSnapshot()?.kind, 'busy')
-  await voice.apply()
+test('cancellation, device interruption and detach invalidate permission grants and late recognition', async () => {
+  const { voice, recording, runtime, speech, editor } = fixture()
+  const permission = Promise.withResolvers<void>()
+  const requested = Promise.withResolvers<void>()
+  recording.start = () => { requested.resolve(); return permission.promise }
+  const start = voice.start()
+  await requested.promise
+  voice.cancel()
+  permission.resolve()
+  await start
+  assert.equal(voice.getSnapshot().phase, 'idle')
+  recording.start = async interrupt => interrupt?.(new RecordingError('interrupted'))
+  await voice.start()
+  assert.deepEqual(voice.getSnapshot(), { phase: 'notice', reason: 'interrupted' })
+  recording.start = async () => {}
+  const sent = Promise.withResolvers<AbortSignal>()
+  const reply = Promise.withResolvers<{ ok: true; value: SpeechTranscript }>()
+  speech.transcribe = (_, signal) => { sent.resolve(signal!); return reply.promise }
+  await voice.retry()
+  const work = voice.stop()
+  const signal = await sent.promise
+  runtime.detach(speech)
+  assert.equal(signal.aborted, true)
+  reply.resolve(success())
   await work
-  assert.equal(read(), 'left提交right')
-  assert.deepEqual(voice.getSnapshot(), { kind: 'undo', warning: true })
+  assert.equal(editor.getDraft(), '前X后')
+  assert.equal(voice.getSnapshot().phase, 'idle')
+})
+
+test('unprepared providers and oversized or invalid audio never offer audio replay', async () => {
+  const { voice, provider, speech, recording, disposed } = fixture()
+  let sent = 0
+  speech.transcribe = async () => { sent++; return { ok: false, error: { code: 'speech/invalid-audio', message: 'invalid' } } }
+  provider.preparation.phase = 'preparing'
+  await voice.start()
+  assert.deepEqual(voice.getSnapshot(), { phase: 'notice', reason: 'notReady' })
+  assert.equal(disposed(), 0)
+  provider.preparation.phase = 'standby'
+  for (const size of [2, 1]) {
+    recording.stop = async () => new Uint8Array(size)
+    await voice.retry()
+    assert.equal(voice.getSnapshot().phase, 'recording')
+    await voice.stop()
+    assert.deepEqual(voice.getSnapshot(), { phase: 'notice', reason: 'tooLarge' })
+  }
+  assert.equal(sent, 1)
+})
+
+test('review uses the new selection, requires explicit truncation and never cuts or refines half an emoji', async () => {
+  const { editor, voice, speech, edit } = fixture()
+  editor.maxLength = 4
+  editor.refinement = { model: 'test', automatic: true, refine: async () => assert.fail('truncated') }
+  speech.transcribe = async () => success('🙂好啊')
+  await voice.start()
+  edit('新草稿', { start: 0, end: 0 })
+  await voice.stop()
+  assert.deepEqual(voice.getSnapshot(), { phase: 'review', text: '🙂好啊', canInsert: false,
+    overflow: { kind: 'overflow', over: 3, remaining: 1 } })
+  edit('新草稿', { start: 1, end: 2 })
+  voice.insertPending()
+  assert.equal(editor.getDraft(), '新草稿')
+  voice.insertPending(true)
+  assert.equal(editor.getDraft(), '新🙂稿')
+  assert.deepEqual(voice.getSnapshot(), { phase: 'idle' })
+})
+
+test('text-only refinement preserves the original on failure, toggles locally across prefix edits and retires on ambiguity', async () => {
+  const { editor, voice, edit } = fixture()
+  const items = [{ before: '别', after: '' }]
+  const sent: string[] = []
+  editor.refinement = { model: 'chosen', async refine(text) {
+    sent.push(text)
+    if (sent.length === 1) throw new Error('offline')
+    return { text: '先提交，等我确认', items }
+  } }
+  await voice.start()
+  await voice.stop()
+  assert.deepEqual(sent, [])
   await voice.apply()
-  assert.equal(read(), 'left do not do it right')
+  assert.equal(editor.getDraft(), `前${original}后`)
   await voice.apply()
-  assert.equal(read(), 'left提交right')
-  assert.equal(fetch.mock.callCount(), 1)
-  stop()
-  voice.clear()
-  assert.deepEqual(actions, ['refine', 'busy', 'undo', 'redo', 'undo'])
+  assert.deepEqual(voice.getSnapshot(), { phase: 'idle', action: { kind: 'undo', model: 'chosen', items } })
+  edit('补充。' + editor.getDraft())
+  await voice.apply()
+  assert.equal(editor.getDraft(), `补充。前${original}后`)
+  await voice.apply()
+  assert.equal(editor.getDraft(), '补充。前先提交，等我确认后')
+  edit(editor.getDraft().repeat(2))
+  await voice.apply()
+  assert.equal(editor.getDraft(), '补充。前先提交，等我确认后'.repeat(2))
+  assert.deepEqual(sent, [original, original])
 })
 
-test('only an accepted full transcript binds the action, including after a conflict', async t => {
-  const { voice, read, edit } = editor('满了', 6)
-  const value = { ...raw, text: '五个字测试' }
-  await voice.transcribe(speech(value), request, t.signal)
-  assert.equal(voice.insert(value.text).kind, 'overflow')
-  assert.equal(voice.getSnapshot(), undefined)
-  edit('新')
-  voice.insert(value.text)
-  assert.equal(read(), '新五个字测试')
-  assert.equal(voice.getSnapshot()?.kind, 'refine')
-  edit('满了')
-  assert.equal(voice.getSnapshot(), undefined)
-  await voice.transcribe(speech(value), request, t.signal)
-  voice.insert(value.text, { truncate: true })
-  assert.equal(read(), '满了五个字测')
-  assert.equal(voice.getSnapshot(), undefined)
-  edit('')
-  voice.insert(value.text)
-  assert.equal(voice.getSnapshot(), undefined)
-})
-
-test('automatic refinement respects length limits and only offers reversible changes', async t => {
-  for (const max of [5, 30]) {
-    const { voice, read } = editor('前文', max)
-    await voice.transcribe(speech({ ...refined, audioSeconds: 1, inferenceSeconds: 1, dictationOriginal: original }), request, t.signal)
-    voice.insert(refined.text)
-    assert.deepEqual(voice.getSnapshot(), max === 5
-      ? { kind: 'warning', warning: true, items: refined.dictationAdvisories }
-      : { kind: 'undo', warning: true })
-    await voice.apply()
-    assert.equal(read(), max === 5 ? '前文提交' : '前文do not do it')
+test('automatic refinement cannot overwrite a manual edit or outlive a new recording', async () => {
+  for (const change of ['edit', 'start']) {
+    const { editor, voice, edit } = fixture()
+    const result = Promise.withResolvers<{ text: string }>()
+    let pending: AbortSignal | undefined
+    editor.refinement = { model: 'chosen', automatic: true, refine(_, signal) { pending = signal; return result.promise } }
+    await voice.start()
+    await voice.stop()
+    if (change === 'edit') edit('手动修改')
+    else await voice.start()
+    assert.ok(pending?.aborted)
+    result.resolve({ text: '迟到的结果' })
+    await result.promise
+    assert.equal(editor.getDraft(), change === 'edit' ? '手动修改' : `前${original}后`)
+    voice.cancel()
   }
-})
-
-test('edits, teardown and new recordings revoke pending manual changes even if the draft returns to its prior text', async t => {
-  let resolve!: (value: Response) => void
-  const response = new Promise<Response>(done => { resolve = done })
-  const signals: AbortSignal[] = []
-  browser(t, async (_url, init) => { signals.push(init.signal!); return response })
-  const work = []
-  for (const event of ['edit', 'clear', 'next']) {
-    const { voice, read, edit, writes } = editor()
-    await voice.transcribe(speech(raw), request, t.signal)
-    voice.insert(original)
-    const before = read()
-    work.push(voice.apply().then(() => {
-      assert.equal(read(), before)
-      assert.equal(writes(), 1)
-      assert.equal(voice.getSnapshot(), undefined)
-    }))
-    if (event === 'edit') { edit('changed'); edit(before) }
-    if (event === 'clear') voice.clear()
-    if (event === 'next') await voice.transcribe(speech(raw), request, t.signal)
-  }
-  assert.equal(signals.length, 3)
-  assert.ok(signals.every(signal => signal.aborted))
-  resolve(Response.json(refined))
-  await Promise.all(work)
-})
-
-test('failed refinement is retryable, expired tickets, unchanged and oversized results never rewrite the draft', async t => {
-  let response: Response
-  browser(t, async () => response)
-  const oversized = Response.json({ text: '长'.repeat(40) })
-  for (const final of [new Response(null, { status: 409 }), Response.json({ text: original }), oversized]) {
-    const { voice, read, writes, overflows } = editor('前文', 20)
-    await voice.transcribe(speech(raw), request, t.signal)
-    voice.insert(original)
-    for (response of [new Response(null, { status: 503 }), Response.json({ text: ' ' }), final]) {
-      await voice.apply()
-      assert.equal(voice.getSnapshot()?.kind, response === final ? undefined : 'failed')
-      assert.equal(read(), '前文do not do it')
-      assert.equal(writes(), 1)
-    }
-    assert.deepEqual(overflows, final === oversized ? [22] : [])
-  }
-})
-
-test('explicit non-Qwen engines use the owner route once and only fall back before recognition', async t => {
-  const { voice } = editor()
-  const other = { ...request, providerId: 'sensevoice-local' }
-  let status = 200
-  browser(t, async (url, init) => {
-    assert.equal(url.pathname, '/dsh/api/dictation-refine/transcribe')
-    assert.deepEqual(JSON.parse(String(init.body)), other)
-    if (status === 200) return Response.json({ ok: true, value: raw })
-    if (status === 201) return Response.json({ ok: true, value: { text: false } })
-    if (status === 0) throw Error('network')
-    return new Response(null, { status })
-  })
-  const native = { transcribe: t.mock.fn(speech(raw).transcribe) }
-  await voice.transcribe(native, other, t.signal)
-  voice.insert(original)
-  assert.equal(voice.getSnapshot()?.kind, 'refine')
-  status = 201
-  await assert.rejects(voice.transcribe(native, other, t.signal), /Invalid transcription response/)
-  for (status of [503, 0]) await assert.rejects(voice.transcribe(native, other, t.signal), /503|network/)
-  assert.equal(native.transcribe.mock.callCount(), 0)
-  for (status of [204, 403, 404]) await voice.transcribe(native, other, t.signal)
-  assert.equal(native.transcribe.mock.callCount(), 3)
 })

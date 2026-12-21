@@ -1,86 +1,198 @@
+import { encodeAudioBase64, RecordingError, type RecordingFailure, type VoiceRecordingHandle } from './capture.js'
 import { insertTranscript, type DraftRange, type InsertResult } from './insert-draft.js'
-import { createRefinementStore, trackTranscription } from './refinement.js'
-import type { SpeechRemote, SpeechRequest } from './types.js'
+import { createRefinement, type DictationAction, type VoiceRefinement } from './refinement.js'
+import type { VoiceRuntime } from './runtime.js'
+import type { SpeechRequest } from './types.js'
 
-interface InsertOptions { range?: DraftRange; truncate?: boolean }
 export interface DictationEditor {
   getDraft(): string
-  insertText(text: string, options: InsertOptions): InsertResult | { kind: 'blocked' }
+  getRange(): DraftRange
+  insertText(text: string, options: { range: DraftRange; truncate: boolean }): InsertResult | { kind: 'blocked' }
+  disabled?: boolean
   maxLength?: number
-  /** A manual replacement that exceeds the limit leaves the accepted transcript intact. */
   onOverflow?(over: number): void
+  refinement?: VoiceRefinement
 }
 
-export interface DictationAction {
-  readonly kind: 'refine' | 'busy' | 'failed' | 'undo' | 'redo' | 'warning'
-  readonly warning: boolean
-  /** Only standalone warnings need snippets. Undo and redo compare in the draft. */
-  readonly items?: readonly { before: string; after: string }[]
+export type VoiceFailure = Exclude<RecordingFailure, 'cancelled'> | 'disconnected' | 'notReady' | 'tooLarge' | 'failed'
+interface Destination { cloud: boolean; waking: boolean }
+export type VoiceState =
+  | { phase: 'idle'; action?: DictationAction }
+  | { phase: 'requesting' }
+  | ({ phase: 'recording'; recording: VoiceRecordingHandle; startedAt: number } & Destination)
+  | ({ phase: 'transcribing' } & Destination)
+  | { phase: 'notice'; reason: VoiceFailure; cloud?: boolean; code?: string }
+  | { phase: 'review'; text: string; overflow?: Extract<InsertResult, { kind: 'overflow' }>; canInsert: boolean }
+
+interface Capture {
+  abort: AbortController
+  draft: string
+  range: DraftRange
+  recording?: VoiceRecordingHandle
+  timer?: ReturnType<typeof setTimeout>
+  target?: Destination & { providerId: string; language: string; maxDurationSeconds: number; maxAudioBytes: number }
+  request?: SpeechRequest
+  unsubscribe: () => void
 }
 
-function accepted(result: InsertResult | { kind: 'blocked' }) {
-  if (result.kind === 'inserted' && !result.truncated) {
-    return { revision: result.text, start: result.start, end: result.end }
+/** Read editor callbacks at use time, including after permission prompts and during retries. */
+export function createVoiceDictation(runtime: VoiceRuntime, editor: () => DictationEditor) {
+  const listeners = new Set<() => void>()
+  let state: VoiceState = { phase: 'idle' }
+  let current: Capture | undefined
+  const history = createRefinement(editor, action => publish({ phase: 'idle', action }))
+
+  function publish(next: VoiceState) {
+    state = next
+    for (const listener of listeners) listener()
   }
-}
 
-/** One controller per draft. The editor owns selection, persistence and focus. */
-export function createVoiceDictation(editor: DictationEditor) {
-  const pending = trackTranscription()
-  const store = createRefinementStore<DictationEditor, string>({
-    revision: target => target.getDraft(),
-    replace(target, { start, end, revision }, text) {
-      // Replace the entire insertion including any automatic boundary spaces.
-      const range = { start, end }
-      const preview = insertTranscript(revision, text, range, target.maxLength)
-      if (preview.kind === 'overflow') target.onOverflow?.(preview.over)
-      if (preview.kind !== 'inserted' || preview.text === revision) return
-      return accepted(target.insertText(text, { range }))
-    },
-  })
-  let snapshot: DictationAction | undefined
-  store.subscribe(() => {
-    const notice = store.read(editor)
-    if (!notice) snapshot = undefined
-    else if ('ticket' in notice) snapshot = { kind: notice.running ? 'busy' : notice.failed ? 'failed' : 'refine', warning: false }
-    else if ('items' in notice) snapshot = { kind: 'warning', warning: true, items: notice.items }
-    else if (notice.showing === 'original') snapshot = { kind: 'redo', warning: false }
-    else snapshot = { kind: 'undo', warning: notice.warning }
-  })
-  function clear() {
-    pending.clear()
-    store.publish(editor)
+  function release() {
+    const run = current
+    if (!run) return
+    current = undefined
+    run.unsubscribe()
+    clearTimeout(run.timer)
+    run.abort.abort()
+    void run.recording?.dispose().catch(() => {})
   }
+
+  function cancel() {
+    release()
+    history.clear()
+    if (state.phase !== 'idle' || state.action) publish({ phase: 'idle' })
+  }
+
+  function notice(reason: VoiceFailure) {
+    release()
+    publish({ phase: 'notice', reason })
+  }
+
+  function captureFailed(run: Capture, failure: unknown) {
+    if (run !== current) return
+    const reason = failure instanceof RecordingError ? failure.kind : 'unavailable'
+    if (reason === 'cancelled') cancel()
+    else notice(reason)
+  }
+
+  async function start() {
+    if (current || state.phase === 'review' || editor().disabled || !runtime.getSnapshot().available) return
+    history.clear()
+    const run: Capture = {
+      abort: new AbortController(), draft: editor().getDraft(), range: editor().getRange(),
+      unsubscribe: runtime.subscribe(() => { if (!runtime.getSnapshot().available) cancel() }),
+    }
+    current = run
+    publish({ phase: 'requesting' })
+    const result = await runtime.catalog().catch(() => undefined)
+    if (run !== current) return
+    if (!result?.ok) return notice('disconnected')
+    const { selection, providers, maxDurationSeconds, maxAudioBytes } = result.value
+    const provider = providers.find(item => item.id === selection.providerId)
+    if (!provider || !['ready', 'standby', 'waking'].includes(provider.preparation.phase)) return notice('notReady')
+    const cloud = provider.location === 'cloud'
+    const waking = provider.preparation.phase === 'waking'
+    run.target = {
+      providerId: selection.providerId, language: selection.language, cloud, waking,
+      maxDurationSeconds: maxDurationSeconds > 0 && Number.isFinite(maxDurationSeconds) ? maxDurationSeconds : 120,
+      maxAudioBytes: maxAudioBytes > 0 && Number.isFinite(maxAudioBytes) ? maxAudioBytes : 4 * 1024 * 1024,
+    }
+    try {
+      const recording = run.recording = runtime.createRecording()
+      await recording.start(error => captureFailed(run, error))
+      if (run !== current) return
+      run.timer = setTimeout(() => { if (current === run) void stop() }, run.target.maxDurationSeconds * 1000)
+      publish({ phase: 'recording', recording, startedAt: Date.now(), cloud, waking })
+    } catch (error) {
+      captureFailed(run, error)
+    }
+  }
+
+  async function stop() {
+    const run = current
+    if (!run?.recording || !run.target || state.phase !== 'recording') return
+    clearTimeout(run.timer)
+    const { cloud, waking, maxDurationSeconds, maxAudioBytes, providerId, language } = run.target
+    publish({ phase: 'transcribing', cloud, waking })
+    try {
+      const wave = await run.recording.stop(maxDurationSeconds)
+      if (current !== run) return
+      void run.recording.dispose().catch(() => {})
+      run.recording = undefined
+      if (!wave.length) return notice('empty')
+      if (wave.byteLength > maxAudioBytes) return notice('tooLarge')
+      run.request = { audioBase64: encodeAudioBase64(wave), providerId, language }
+    } catch (error) {
+      return captureFailed(run, error)
+    }
+    await transcribe(run)
+  }
+
+  async function transcribe(run: Capture) {
+    if (!run.request || !run.target) return
+    const { cloud } = run.target
+    const result = await runtime.transcribe(run.request, run.abort.signal).catch(() => undefined)
+    if (run !== current) return
+    if (!result?.ok) {
+      if (result?.error.code === 'speech/invalid-audio') return notice('tooLarge')
+      // Keep audio in memory only for an explicit retry with the same destination.
+      const details = result?.error.details
+      const code = details && typeof details === 'object' && 'code' in details && typeof details.code === 'string'
+        ? details.code : result?.error.code
+      return publish({ phase: 'notice', reason: 'failed', cloud, code })
+    }
+    release()
+    const text = result.value.text.trim()
+    if (!text) return notice('empty')
+    if (editor().disabled || editor().getDraft() !== run.draft) return review(text)
+    insert(text, run.range, false)
+  }
+
+  async function retry() {
+    if (state.phase !== 'notice' || editor().disabled) return
+    const run = current
+    if (!run?.target) return start()
+    const { cloud, waking } = run.target
+    publish({ phase: 'transcribing', cloud, waking })
+    await transcribe(run)
+  }
+
+  function review(text: string) {
+    const target = editor()
+    const draft = target.getDraft(), range = target.getRange()
+    const preview = insertTranscript(draft, text, range, target.maxLength)
+    const overflow = preview.kind === 'overflow' ? preview : undefined
+    const canInsert = !overflow || insertTranscript(draft, text, range, target.maxLength, { truncate: true }).kind === 'inserted'
+    if (state.phase === 'review' && state.text === text && state.canInsert === canInsert
+      && state.overflow?.over === overflow?.over && state.overflow?.remaining === overflow?.remaining) return
+    publish({ phase: 'review', text, overflow, canInsert })
+  }
+
+  function insert(text: string, range: DraftRange, truncate: boolean) {
+    const result = editor().insertText(text, { range, truncate })
+    if (result.kind !== 'inserted') return review(text)
+    if (!result.truncated && editor().refinement) history.accept(text, result)
+    else publish({ phase: 'idle' })
+  }
+
   return {
-    subscribe: store.subscribe,
-    getSnapshot: () => snapshot,
-    clear,
+    getSnapshot: () => state,
+    subscribe(listener: () => void) {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    start, stop, retry, cancel,
+    insertPending(truncate = false) {
+      if (state.phase !== 'review' || editor().disabled) return
+      insert(state.text, editor().getRange(), truncate && !!state.overflow)
+    },
     sync() {
-      const notice = store.read(editor)
-      if (notice && notice.revision !== editor.getDraft()) store.publish(editor)
+      if (state.phase === 'review') review(state.text)
+      else if (state.phase === 'idle') history.sync()
     },
-    transcribe(runtime: Pick<SpeechRemote, 'transcribe'>, request: SpeechRequest, signal: AbortSignal) {
-      clear()
-      return pending.transcribe(request, signal, () => runtime.transcribe(request, signal))
-    },
-    insert(text: string, options: InsertOptions = {}) {
-      const result = editor.insertText(text, options)
-      if (result.kind !== 'inserted') return result
-      const range = accepted(result)
-      const match = pending.take(text)
-      if (!range || !match) store.publish(editor)
-      else if (match.original) {
-        // Don't offer a toggle if the original would overflow or differ only by trimmed spaces.
-        const undo = insertTranscript(result.text, match.original, range, editor.maxLength)
-        store.accept(editor, undo.kind === 'inserted' && undo.text !== result.text ? range : undefined, match)
-      } else store.accept(editor, range, match)
-      return result
-    },
-    async apply() {
-      const notice = store.read(editor)
-      if (!notice) return
-      if ('ticket' in notice) await store.retry(editor, notice)
-      else if ('showing' in notice) store.toggle(editor, notice)
-    },
+    apply: history.apply,
+    clearAction: history.clear,
   }
 }
+
+export type VoiceDictation = ReturnType<typeof createVoiceDictation>

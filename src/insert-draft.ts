@@ -98,7 +98,10 @@ export function insertTranscript(
   const spoken = transcript.trim()
   if (spoken.length === 0) return { kind: 'empty' }
 
-  const { start, end } = clampRange(range, draft.length)
+  // A DOM selection uses UTF-16 offsets. Never slice between the halves of a code point.
+  const selection = clampRange(range, draft.length)
+  const start = selection.start - Number(splitsPair(draft, selection.start))
+  const end = selection.end === selection.start ? start : selection.end + Number(splitsPair(draft, selection.end))
   const before = draft.slice(0, start)
   const after = draft.slice(end)
   const left = needsSpace(lastChar(before), firstChar(spoken)) ? ' ' : ''
@@ -127,6 +130,10 @@ export function insertTranscript(
 
   let keep = Math.min(spoken.length, Math.max(0, remaining - left.length))
   while (keep > 0) {
+    if (splitsPair(spoken, keep)) {
+      keep -= 1
+      continue
+    }
     const tail = charBefore(spoken, keep)
     if (tail === undefined || WHITESPACE.test(tail)) {
       keep -= 1
@@ -148,7 +155,11 @@ export function insertTranscript(
     keep -= 1
   }
 
-  return { kind: 'overflow', remaining, over: Math.max(1, inserted.length) }
+  return { kind: 'overflow', remaining, over: Math.max(1, inserted.length - remaining) }
+}
+
+function splitsPair(text: string, index: number): boolean {
+  return index > 0 && (text.codePointAt(index - 1) ?? 0) > 0xffff
 }
 
 /** Convenience unbounded insertion returning the updated caret offset. */
