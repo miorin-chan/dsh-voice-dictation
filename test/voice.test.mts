@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { readdir, readFile } from 'node:fs/promises'
 import test from 'node:test'
 import {
   Recording,
@@ -137,8 +137,11 @@ test('insertTranscript and insertVoiceTranscript handle CJK, Latin, punctuation,
   assert.equal(err.name, 'RecordingError')
 })
 
-test('emitted declarations do not reference @deepseek-ai or Node ambient types', async () => {
-  const dts = await readFile(new URL('../dist/index.d.ts', import.meta.url), 'utf8')
-  assert.doesNotMatch(dts, /@deepseek-ai\//)
-  assert.doesNotMatch(dts, /node:/)
+test('compiled entries stay self-contained and only React UI declarations use React types', async () => {
+  const dir = new URL('../dist/', import.meta.url)
+  for (const name of await readdir(dir)) {
+    const source = await readFile(new URL(name, dir), 'utf8')
+    assert.doesNotMatch(source, /(?:from |import\()["'](?:@deepseek-ai\/|node:)/, name)
+    if (name !== 'react.d.ts') assert.doesNotMatch(source, /["']react(?:\/[^"']+)?["']/, name)
+  }
 })

@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "license": "MIT",
   "type": "module",
-  "description": "Shared browser microphone capture, remote.speech runtime bridge, and cursor-aware draft insertion for DeepSeek Harness plugins.",
+  "description": "Shared speech capture, transcript review and React dictation controls for DeepSeek Harness editors.",
   "keywords": [
     "deepseek-harness",
     "dsh",
@@ -16,6 +16,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./react": {
+      "types": "./dist/react.d.ts",
+      "default": "./dist/react.js"
     }
   },
   "files": [
@@ -39,6 +43,7 @@
   },
   "devDependencies": {
     "@types/node": "22.20.5",
+    "@types/react": "19.3.3",
     "typescript": "5.7.3"
   },
   "publishConfig": {
