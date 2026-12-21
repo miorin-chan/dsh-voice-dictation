@@ -8,7 +8,8 @@ Where the two conflict, this file wins.
 
 - This package is a build-time client library for DeepSeek Harness plugins that consume `remote.speech`.
   Keep it within the scope and invariants recorded in [DESIGN.md](DESIGN.md).
-- Keep UI layout, icons, and localized copy inside each consumer plugin rather than hardcoding a single toolbar here.
+- Share dictation behavior, eight-language copy and reusable controls through the React entry.
+  Consumers own editor-specific selection, conflict handling, persistence and surrounding layout.
 
 ## Project documentation
 
@@ -18,8 +19,12 @@ Where the two conflict, this file wins.
 
 ## Implementation
 
-- Use TypeScript with zero runtime dependencies and zero `@deepseek-ai/*` or `react` dependencies.
+- Use TypeScript with zero runtime dependencies.
+  Inject the consumer's React and DSH primitives.
+  Only the React entry uses `@types/react` during development.
 - Published type declarations must not leak `@deepseek-ai/*` or Node ambient declarations to consumers.
+  Keep the core entry independent of React types.
+  Run `npm run check` before delivery.
 
 ## Markdown
 
