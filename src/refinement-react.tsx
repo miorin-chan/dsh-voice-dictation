@@ -52,10 +52,14 @@ export type RefinementPortal = (children: ReactElement<{}>, container: Element) 
 
 /** Every inline object of the draft, such as a reference chip. */
 const ATOM = '\ufffc'
-const typography = ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing', 'padding', 'color', 'minHeight', 'maxHeight'] as const
+const typography = [
+  'fontFamily', 'fontSize', 'fontStyle', 'fontWeight', 'fontVariant', 'fontKerning', 'fontFeatureSettings',
+  'lineHeight', 'letterSpacing', 'wordSpacing', 'tabSize', 'textIndent', 'textAlign', 'direction',
+  'whiteSpace', 'wordBreak', 'overflowWrap', 'padding', 'borderWidth', 'color', 'minHeight', 'maxHeight',
+] as const
 const cover: CSSProperties = {
-  position: 'absolute', zIndex: 1, boxSizing: 'border-box', overflowY: 'auto', whiteSpace: 'pre-wrap',
-  wordBreak: 'break-word', overflowWrap: 'anywhere', cursor: 'default', userSelect: 'none',
+  position: 'absolute', zIndex: 1, boxSizing: 'border-box', border: '0 solid transparent', whiteSpace: 'pre-wrap',
+  cursor: 'default', userSelect: 'none',
 }
 const chip: CSSProperties = { borderRadius: 4, padding: '0 4px', background: 'var(--dsw-alias-interactive-bg-hover)' }
 const bubble: CSSProperties = {
@@ -70,13 +74,21 @@ const compact: RefinementButtonStyle = { flex: 'none', width: 28, padding: 0 }
 const flexNone: RefinementButtonStyle = { flex: 'none' }
 const secondary = { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' }
 const srOnly = { position: 'absolute' as const, width: 1, height: 1, overflow: 'hidden' as const, clipPath: 'inset(50%)' }
-const removed: CSSProperties = { color: 'var(--dsw-alias-state-error-primary)', textDecoration: 'line-through' }
+const mark: CSSProperties = { borderRadius: 3, boxDecorationBreak: 'clone', WebkitBoxDecorationBreak: 'clone' }
+const removed: CSSProperties = {
+  ...mark, color: 'var(--dsw-alias-file-diff-deleted-marker)', background: 'var(--dsw-alias-file-diff-deleted-bg)',
+  textDecoration: 'line-through',
+}
 const rejected: CSSProperties = { color: 'var(--dsw-alias-label-tertiary)', textDecoration: 'line-through' }
 const added: CSSProperties = {
-  textDecoration: 'none', borderRadius: 3,
-  background: 'color-mix(in srgb, var(--dsw-alias-state-success-primary) 18%, transparent)',
+  ...mark, color: 'var(--dsw-alias-file-diff-added-marker)', background: 'var(--dsw-alias-file-diff-added-bg)',
+  textDecoration: 'none',
 }
-const kept: CSSProperties = { textDecoration: 'underline dashed var(--dsw-alias-label-tertiary)', textUnderlineOffset: 3 }
+const kept: CSSProperties = { textDecoration: 'underline dashed var(--dsw-alias-label-secondary)', textUnderlineOffset: 3 }
+const displayed = (segment: PassageDiff[number]) => {
+  const shown = shownText(segment)
+  return isVisibleEdit(segment) && !shown.trim() ? (segment.restored ? segment.after : segment.before) : shown
+}
 const preserveSelection = (event: { preventDefault(): void }) => event.preventDefault()
 /** Give the covered editor the keyboard. A blurred rich editor would otherwise start typing at the top. */
 const takeKeys = (editor: HTMLElement) => {
@@ -155,17 +167,30 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
       if (!node) return
       const { opacity, minHeight } = editor.style
       const style = getComputedStyle(editor)
-      for (const name of typography) node.style[name] = style[name]
+      for (const name of typography) if (style[name]) node.style[name] = style[name]
+      const scrolls = style.overflowY === 'auto' || style.overflowY === 'scroll'
+      node.style.overflowY = scrolls ? 'auto' : 'visible'
+      node.style.overflowX = scrolls ? 'hidden' : 'clip'
+      const host = node.offsetParent ?? editor.parentElement
       const fit = () => {
-        node.style.left = `${editor.offsetLeft}px`
-        node.style.top = `${editor.offsetTop}px`
-        node.style.width = `${editor.offsetWidth}px`
+        const box = editor.getBoundingClientRect()
+        const parent = host?.getBoundingClientRect()
+        if (host && parent && box.width > 0) {
+          const fills = host.clientLeft === 0 && Math.abs(box.left - parent.left) < 0.01 && Math.abs(box.right - parent.right) < 0.01
+          Object.assign(node.style, fills
+            ? { left: '0', right: '0', width: 'auto' }
+            : { left: `${box.left - parent.left - host.clientLeft + host.scrollLeft}px`, right: 'auto', width: `${box.width}px` },
+          { top: `${box.top - parent.top - host.clientTop + host.scrollTop}px` })
+        } else {
+          Object.assign(node.style, { left: `${editor.offsetLeft}px`, top: `${editor.offsetTop}px`, right: 'auto', width: `${editor.offsetWidth}px` })
+        }
         // Removed words are only visible here, so the review can need another line.
-        editor.style.minHeight = `${node.offsetHeight}px`
+        const height = node.getBoundingClientRect().height
+        if (height > 0) editor.style.minHeight = `${height}px`
       }
       fit()
       editor.style.opacity = '0'
-      node.scrollTop = editor.scrollTop
+      if (scrolls) node.scrollTop = editor.scrollTop
       node.querySelector('[data-voice-edit]')?.scrollIntoView?.({ block: 'nearest' })
       const { activeElement, body } = editor.ownerDocument
       if (!activeElement || activeElement === body) takeKeys(editor)
@@ -176,7 +201,7 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
         resize?.disconnect()
         editor.style.opacity = opacity
         editor.style.minHeight = minHeight
-        editor.scrollTop = node.scrollTop
+        if (scrolls) editor.scrollTop = node.scrollTop
       }
     }, [editor])
     React.useEffect(() => {
@@ -198,6 +223,7 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
       index ? [<span key={index} style={chip}>{label.next().value ?? '…'}</span>, part] : [part])
     const hovered = hover && diff[hover.index]
     const other = hovered?.kind === 'edit' && shownText(hovered).trim() ? hovered.restored ? hovered.after : hovered.before : ''
+    const trailingBreak = (tail || diff.map(displayed).join('') || head).endsWith('\n')
     return <div ref={layer} data-voice-review="" role="group" aria-label={m.compare} style={cover}
       onMouseDown={event => { event.preventDefault(); takeKeys(editor) }}>
       {plain(head)}
@@ -225,9 +251,10 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
             toggle(index)
             // Some editors take focus back after every write.
             requestAnimationFrame(() => target.focus({ preventScroll: true }))
-          }}>{missing ? restored ? after : before : shown}</span>
+          }}>{displayed(segment)}</span>
       })}
       {plain(tail)}
+      {trailingBreak && <br />}
       {hover && other.trim() && <div ref={raise} popover="manual" role="tooltip"
         style={{ ...bubble, left: hover.left, bottom: hover.bottom }}>
         <span style={hovered?.kind === 'edit' && hovered.restored ? added : removed}>{other}</span>

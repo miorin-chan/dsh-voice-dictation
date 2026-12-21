@@ -4,7 +4,7 @@ import test from 'node:test'
 import {
   Recording, VoiceRuntime, connectVoice, encodeAudioBase64, encodeWave, type SpeechRemote, type VoiceContext,
 } from '../dist/index.js'
-import { refinementMessages, voiceMessages } from '../dist/react.js'
+import { createRefinementControls, refinementMessages, voiceMessages } from '../dist/react.js'
 
 test('encodeWave writes 16 kHz mono PCM16 with a RIFF header and clamped samples', () => {
   for (const samples of [[], [-2.5, -1, -0.25, 0, 0.25, 0.5, 1, 3.2]]) {
@@ -147,4 +147,104 @@ test('compiled entries stay self-contained and only React UI declarations use Re
       assert.doesNotMatch(source, /["']react(?:\/[^"']+)?["']/, name)
     }
   }
+})
+
+test('RefinementReview mirrors editor geometry, overflow, wrapping and DSH file-diff tokens', t => {
+  interface VNode { type: unknown; props: Record<string, unknown>; children: unknown[] }
+  const layout: (() => void | (() => void))[] = []
+  let refBox: { current: unknown } | undefined
+  const stubReact = {
+    Fragment: Symbol('Fragment'),
+    useState: (initial?: unknown) => [initial, () => {}],
+    useRef: (initial: unknown) => (refBox = { current: initial }),
+    useEffect() {},
+    useLayoutEffect: (setup: () => void | (() => void)) => { layout.push(setup) },
+    createElement: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]): VNode => ({
+      type, props: props ?? {}, children: children.flat(Infinity),
+    }),
+  }
+  const noop = () => null
+  const { RefinementControls } = createRefinementControls(stubReact as never, {
+    Button: noop, Tooltip: noop, StateDot: noop,
+    IconCheckOutlineRegular: noop, IconRefreshOutlineRegular: noop, IconSparkleRegular: noop,
+  } as never, child => child as never)
+
+  const prevComputed = globalThis.getComputedStyle
+  t.after(() => { globalThis.getComputedStyle = prevComputed })
+  const mount = (computed: Record<string, string>, editorRect: { left: number; top: number; right: number; width: number },
+    parentRect: { left: number; top: number; right: number }, tail = '') => {
+    layout.length = 0
+    const parent = { clientLeft: 0, clientTop: 0, scrollLeft: 0, scrollTop: 0, getBoundingClientRect: () => parentRect }
+    const editor = {
+      style: { opacity: '', minHeight: '' }, offsetLeft: Math.round(editorRect.left - parentRect.left),
+      offsetTop: Math.round(editorRect.top - parentRect.top), offsetWidth: Math.round(editorRect.width), scrollTop: 18,
+      parentElement: parent, offsetParent: parent, contains: () => true,
+      ownerDocument: { activeElement: null, body: null }, getBoundingClientRect: () => editorRect,
+    }
+    const node = {
+      style: {} as Record<string, string>, offsetParent: parent, scrollTop: 0,
+      querySelector: () => null, getBoundingClientRect: () => ({ height: 36.5 }),
+    }
+    globalThis.getComputedStyle = (() => computed) as unknown as typeof getComputedStyle
+    const tree = RefinementControls({
+      action: {
+        kind: 'undo', model: 'test', original: '嗯，绘画', items: [],
+        diff: [
+          { kind: 'edit', before: '嗯，', after: '', restored: false },
+          { kind: 'edit', before: '绘画', after: '会话', restored: false },
+          { kind: 'edit', before: '保留', after: '改写', restored: true },
+        ],
+        review: { head: '', tail },
+      },
+      apply() {}, toggle() {}, review() {}, editor: () => editor as never, messages: refinementMessages('zh'),
+    }) as unknown as VNode
+    const reviewEl = tree.children.find((c): c is VNode => !!c && typeof c === 'object' && typeof (c as VNode).type === 'function' && (c as VNode).type !== noop)!
+    const rendered = (reviewEl.type as (props: Record<string, unknown>) => VNode)(reviewEl.props)
+    refBox!.current = node
+    const cleanup = layout[0]()
+    return { rendered, editor, node, cleanup }
+  }
+
+  // Native composer: fills offsetParent on a fractional Retina width without creating a scroll box or rounding up.
+  const native = mount(
+    { overflowY: 'visible', wordBreak: 'break-word', overflowWrap: 'anywhere', whiteSpace: 'pre-wrap', padding: '4px 8px 0px 14px' },
+    { left: 20, top: 10, right: 716.5, width: 696.5 },
+    { left: 20, top: 10, right: 716.5 },
+    '\n',
+  )
+  assert.equal(native.node.style.left, '0')
+  assert.equal(native.node.style.right, '0')
+  assert.equal(native.node.style.width, 'auto')
+  assert.equal(native.node.style.top, '0px')
+  assert.equal(native.node.style.overflowX, 'clip')
+  assert.equal(native.node.style.overflowY, 'visible')
+  assert.equal(native.editor.style.minHeight, '36.5px')
+  assert.equal(native.node.scrollTop, 0)
+  const spans = native.rendered.children.filter((c): c is VNode => !!c && typeof c === 'object' && (c as VNode).type === 'span')
+  assert.equal((spans[0].props.style as Record<string, string>).color, 'var(--dsw-alias-file-diff-deleted-marker)')
+  assert.equal((spans[0].props.style as Record<string, string>).background, 'var(--dsw-alias-file-diff-deleted-bg)')
+  assert.equal((spans[1].props.style as Record<string, string>).color, 'var(--dsw-alias-file-diff-added-marker)')
+  assert.equal((spans[1].props.style as Record<string, string>).background, 'var(--dsw-alias-file-diff-added-bg)')
+  assert.equal((spans[2].props.style as Record<string, string>).textDecoration, 'underline dashed var(--dsw-alias-label-secondary)')
+  assert.ok(native.rendered.children.some(c => !!c && typeof c === 'object' && (c as VNode).type === 'br'))
+  native.cleanup?.()
+  assert.equal(native.editor.style.minHeight, '')
+
+  // Inset textarea: keeps sub-pixel coordinates, textarea wrap rules, vertical scroll sync and hidden horizontal overflow.
+  const textarea = mount(
+    { overflowY: 'auto', wordBreak: 'normal', overflowWrap: 'break-word', whiteSpace: 'pre-wrap' },
+    { left: 48.5, top: 22.5, right: 745, width: 696.5 },
+    { left: 20, top: 10, right: 760 },
+  )
+  assert.equal(textarea.node.style.left, '28.5px')
+  assert.equal(textarea.node.style.top, '12.5px')
+  assert.equal(textarea.node.style.width, '696.5px')
+  assert.equal(textarea.node.style.overflowX, 'hidden')
+  assert.equal(textarea.node.style.overflowY, 'auto')
+  assert.equal(textarea.node.style.wordBreak, 'normal')
+  assert.equal(textarea.node.style.overflowWrap, 'break-word')
+  assert.equal(textarea.node.scrollTop, 18)
+  textarea.node.scrollTop = 42
+  textarea.cleanup?.()
+  assert.equal(textarea.editor.scrollTop, 42)
 })
