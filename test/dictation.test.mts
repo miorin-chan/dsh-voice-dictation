@@ -160,14 +160,19 @@ test('text-only refinement preserves the original on failure, toggles locally ac
 })
 
 test('automatic refinement cannot overwrite a manual edit or outlive a new recording', async () => {
-  for (const change of ['edit', 'start']) {
+  for (const change of ['edit', 'start', 'settings']) {
     const { editor, voice, edit } = fixture()
     const result = Promise.withResolvers<{ text: string }>()
     let pending: AbortSignal | undefined
-    editor.refinement = { model: 'chosen', automatic: true, refine(_, signal) { pending = signal; return result.promise } }
+    editor.refinement = { model: 'chosen', revision: 1, automatic: true, refine(_, signal, trigger) {
+      assert.equal(trigger, 'auto')
+      pending = signal
+      return result.promise
+    } }
     await voice.start()
     await voice.stop()
     if (change === 'edit') edit('手动修改')
+    else if (change === 'settings') { editor.refinement = { ...editor.refinement, revision: 2 }; voice.sync() }
     else await voice.start()
     assert.ok(pending?.aborted)
     result.resolve({ text: '迟到的结果' })
@@ -175,4 +180,23 @@ test('automatic refinement cannot overwrite a manual edit or outlive a new recor
     assert.equal(editor.getDraft(), change === 'edit' ? '手动修改' : `前${original}后`)
     voice.cancel()
   }
+})
+
+test('an oversized suggestion leaves the accepted text intact and offers no undo for an unapplied edit', async () => {
+  const { editor, voice } = fixture()
+  editor.maxLength = original.length + 2
+  const overflow: number[] = []
+  editor.onOverflow = over => overflow.push(over)
+  editor.refinement = { model: 'chosen', async refine(text, _, trigger) {
+    assert.equal(trigger, 'manual')
+    return { text: text + '，好吗', items: [{ before: '', after: '，好吗' }] }
+  } }
+  await voice.start()
+  await voice.stop()
+  await voice.apply()
+  assert.deepEqual(overflow, [3])
+  assert.equal(editor.getDraft(), `前${original}后`)
+  assert.equal(voice.getSnapshot().phase, 'idle')
+  await voice.apply()
+  assert.deepEqual(overflow, [3])
 })

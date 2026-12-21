@@ -11,14 +11,18 @@ export interface DictationAction {
 /** A consumer supplies this only when text processing is enabled. No audio or draft context is sent. */
 export interface VoiceRefinement {
   readonly model: string
+  readonly revision?: number
   readonly automatic?: boolean
-  refine(text: string, signal: AbortSignal): Promise<{ text: string; items?: readonly DictationDifference[] }>
+  refine(text: string, signal: AbortSignal, trigger: 'manual' | 'auto'): Promise<{
+    text: string; items?: readonly DictationDifference[]
+  }>
 }
 
 type Inserted = Extract<InsertResult, { kind: 'inserted' }>
 interface Passage {
   span: Inserted
   original: string
+  revision?: number
   refined?: string
   action: DictationAction
   pending?: AbortController
@@ -26,7 +30,7 @@ interface Passage {
 
 // A change outside a substantial, unique, verbatim insertion can shift both offsets.
 function locate(span: Inserted, draft: string): DraftRange | undefined {
-  if (draft === span.text) return span
+  if (draft === span.text) return { start: span.start, end: span.end }
   if (Array.from(span.inserted.trim()).length < 4) return
   const start = draft.indexOf(span.inserted)
   if (start < 0 || draft.indexOf(span.inserted, start + 1) >= 0
@@ -52,7 +56,8 @@ export function createRefinement(editor: () => DictationEditor, publish: (action
     if (!passage) return
     const target = editor()
     const range = locate(passage.span, target.getDraft())
-    if (!range || (passage.refined === undefined && target.refinement?.model !== passage.action.model)) clear()
+    const changed = target.refinement?.model !== passage.action.model || target.refinement?.revision !== passage.revision
+    if (!range || (passage.refined === undefined && changed)) clear()
     else return range
   }
   function replace(entry: Passage, text: string, kind: 'undo' | 'redo', items?: readonly DictationDifference[]) {
@@ -64,7 +69,9 @@ export function createRefinement(editor: () => DictationEditor, publish: (action
     const preview = insertTranscript(draft, text, range, target.maxLength)
     if (preview.kind === 'overflow') {
       target.onOverflow?.(preview.over)
-      return items?.length ? update(entry, 'warning', items) : clear()
+      // The original stays intact. A saved local version can still fit after further editing.
+      if (entry.action.kind === 'busy') clear()
+      return
     }
     if (preview.kind !== 'inserted' || preview.text === draft) return clear()
     const result = target.insertText(text, { range, truncate: false })
@@ -72,7 +79,7 @@ export function createRefinement(editor: () => DictationEditor, publish: (action
     entry.span = result
     update(entry, kind, items)
   }
-  async function apply() {
+  async function apply(trigger: 'manual' | 'auto') {
     if (!sync() || !passage || editor().disabled) return
     const entry = passage
     const { kind } = entry.action
@@ -84,7 +91,7 @@ export function createRefinement(editor: () => DictationEditor, publish: (action
     update(entry, 'busy')
     let result: Awaited<ReturnType<VoiceRefinement['refine']>>
     try {
-      result = await provider.refine(entry.original, pending.signal)
+      result = await provider.refine(entry.original, pending.signal, trigger)
       if (!result.text.trim()) throw new Error('Empty refinement')
     } catch {
       entry.pending = undefined
@@ -97,13 +104,13 @@ export function createRefinement(editor: () => DictationEditor, publish: (action
     replace(entry, result.text, 'undo', result.items)
   }
   return {
-    clear, sync, apply,
+    clear, sync, apply: () => apply('manual'),
     accept(original: string, span: Inserted) {
       const provider = editor().refinement
       if (!provider) return publish()
-      passage = { original, span, action: { kind: 'refine', model: provider.model } }
+      passage = { original, span, revision: provider.revision, action: { kind: 'refine', model: provider.model } }
       publish(passage.action)
-      if (provider.automatic) void apply()
+      if (provider.automatic) void apply('auto')
     },
   }
 }
