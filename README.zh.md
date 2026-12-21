@@ -86,6 +86,8 @@ return <VoiceControls voice={voice} />
 返回结构化的 `RefinementOutcome`（`polished`、`unchanged`、`timeout`、`failed`、
 `stale` 或 `cancelled`，附带可选 `items` 与 `termCount`）。
 超时与失败会分别提示并支持手动重试，未改动或设置过期可点开详情弹窗；撤销和重做只使用本地历史。
+详情弹窗用一段带标记的文字对照两个版本，点击改动可逐处切换。
+文本框内选中文字时也会出现润色按钮，点击后才发送选中部分。
 构建时内联 Draft Match 的精确匹配，草稿上下文留在编辑器。
 包内同时导出 `@miorin/dsh-voice-dictation/refinement` 与 `@miorin/dsh-voice-dictation/refinement-react`，
 供原生输入框与自建编辑器复用同一套润色状态机、八语文案与控件。
@@ -98,6 +100,8 @@ return <VoiceControls voice={voice} />
 调用 `createVoiceDictation(runtime, () => editor)`，通过 `subscribe` 和 `getSnapshot` 订阅。
 录音、等待和确认使用 `start()`、`stop()`、`keepOriginal()`、`retry()`、`insertPending(truncate)`、`cancel()`。
 草稿、选区和设置变化时调用 `sync()`，润色按钮调用 `apply()`。
+选区变化时调用 `select()` 可提供「润色选中文字」。
+`action.diff` 是按词划分的改动，用 `passageMarks(diff)` 取得每处改动的位置，用 `toggleEdit(index)` 切换。
 使用方处理键盘、页面隐藏和卸载时的取消。
 
 在包目录运行 `npm run check` 检查构建、类型、测试和产物一致性。

@@ -119,6 +119,9 @@ and returns a structured `RefinementOutcome` (`polished`, `unchanged`, `timeout`
 `failed`, `stale`, or `cancelled`) with optional `items` and `termCount`.
 Timeout and failure are shown distinctly and can be retried manually; `unchanged`
 and `stale` open the detail modal; undo and redo use local history.
+The modal shows both versions as one marked passage.
+Click a change to switch only those words. Selecting text in the field also offers refinement.
+The selection is sent only on click.
 For custom integrations, a direct `refinement` takes precedence over the reader.
 The build inlines Draft Match for local positioning, and exports `@miorin/dsh-voice-dictation/refinement`
 and `@miorin/dsh-voice-dictation/refinement-react` so native and custom editors share one state machine,
@@ -133,6 +136,9 @@ Use `createVoiceDictation(runtime, () => editor)` and observe `subscribe` and `g
 Call `start()`, `stop()`, `keepOriginal()`, `retry()`, `insertPending(truncate)` or `cancel()` as appropriate.
 Call `sync()` on draft, selection and settings changes, `apply()` to activate the current refinement action,
 and `cancel()` on teardown.
+Call `select()` when the selection changes to offer refinement for the selected text.
+`action.diff` holds the word-level edits.
+Place them with `passageMarks(diff)` and switch one with `toggleEdit(index)`.
 Browser visibility and keyboard handling belong to the React entry.
 
 Run `npm run check` in this repository to build, type-check, test and compare compiled artifacts.

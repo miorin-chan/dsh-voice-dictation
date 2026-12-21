@@ -2,12 +2,15 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  createPassageRefinement, createVoiceDictation, createVoiceRuntime, insertTranscript, RecordingError,
+  createPassageRefinement, createVoiceDictation, createVoiceRuntime, insertTranscript, passageText, RecordingError,
   type DictationAction, type DictationEditor, type RefinementOutcome, type SpeechRemote, type SpeechRequest,
   type SpeechTranscript, type VoiceRefinement,
 } from '../dist/index.js'
 
 const original = '先别提交，等我确认'
+const edited = (restored: boolean) => [
+  { kind: 'same', text: '先' }, { kind: 'edit', before: '别', after: '', restored }, { kind: 'same', text: '提交，等我确认' },
+]
 const success = (text = original) => ({ ok: true as const, value: { text, audioSeconds: 1, inferenceSeconds: 0.1 } })
 
 function fixture() {
@@ -168,7 +171,7 @@ test('auto refinement runs before a single insertion and preserves original on k
       action: {
         kind: 'undo', model: 'Apple', original,
         items: [{ before: '别', after: '' }],
-        versions: { original, refined: '先提交，等我确认' },
+        diff: edited(false),
         termsEnabled: true, termCount: 2,
       },
     })
@@ -235,17 +238,16 @@ test('text-only refinement preserves the original on failure, toggles locally ac
   const afterTimeout = voice.getSnapshot()
   assert.ok(afterTimeout.phase === 'idle' && afterTimeout.action?.kind === 'timeout')
   await voice.apply()
-  const versions = { original, refined: '先提交，等我确认' }
   assert.deepEqual(voice.getSnapshot(), {
     phase: 'idle',
-    action: { kind: 'undo', model: 'chosen', original, items, versions, termsEnabled: true, termCount: 1 },
+    action: { kind: 'undo', model: 'chosen', original, items, diff: edited(false), termsEnabled: true, termCount: 1 },
   })
   edit('补充。' + editor.getDraft())
   await voice.apply()
   assert.equal(editor.getDraft(), `补充。前${original}后`)
   assert.deepEqual(voice.getSnapshot(), {
     phase: 'idle',
-    action: { kind: 'redo', model: 'chosen', original, items, versions, termsEnabled: true, termCount: 1 },
+    action: { kind: 'redo', model: 'chosen', original, items, diff: edited(true), termsEnabled: true, termCount: 1 },
   })
   await voice.apply()
   assert.equal(editor.getDraft(), '补充。前先提交，等我确认后')
@@ -480,4 +482,192 @@ test('createPassageRefinement supports revision-gated pending anchors for short 
   revision++
   controller.sync()
   assert.equal(latest, undefined)
+})
+
+test('one edit switches back and forth in place while the rest of the refinement stays', async () => {
+  const { editor, voice, speech, edit } = fixture()
+  speech.transcribe = async () => success('把绘画移到侧边栏，然后提交')
+  let calls = 0
+  editor.refinement = {
+    model: 'chosen',
+    async refine() { calls++; return { status: 'polished', text: '把会话移到侧边栏，再提交' } },
+  }
+  await voice.start()
+  await voice.stop()
+  await voice.apply()
+  const action = () => {
+    const state = voice.getSnapshot()
+    assert.ok(state.phase === 'idle' && state.action)
+    return state.action
+  }
+  const edits = action().diff!.flatMap((item, index) => item.kind === 'edit' ? [{ ...item, index }] : [])
+  assert.deepEqual(edits.map(({ before, after }) => [before, after]), [['绘画', '会话'], ['然后', '再']])
+  voice.toggleEdit(edits[0].index)
+  assert.equal(editor.getDraft(), '前把绘画移到侧边栏，再提交后')
+  assert.equal(action().kind, 'undo')
+  // Unchanged text and unknown positions are not edits.
+  voice.toggleEdit(0)
+  voice.toggleEdit(99)
+  assert.equal(editor.getDraft(), '前把绘画移到侧边栏，再提交后')
+  edit('补充。' + editor.getDraft())
+  voice.toggleEdit(edits[1].index)
+  assert.equal(editor.getDraft(), '补充。前把绘画移到侧边栏，然后提交后')
+  assert.equal(action().kind, 'redo')
+  voice.toggleEdit(edits[1].index)
+  // Undo keeps the choices, so redo returns to the same mix.
+  await voice.apply()
+  assert.equal(editor.getDraft(), '补充。前把绘画移到侧边栏，然后提交后')
+  await voice.apply()
+  assert.equal(editor.getDraft(), '补充。前把绘画移到侧边栏，再提交后')
+  assert.equal(calls, 1)
+  editor.disabled = true
+  voice.toggleEdit(edits[0].index)
+  assert.equal(editor.getDraft(), '补充。前把绘画移到侧边栏，再提交后')
+  editor.disabled = false
+  edit('补充。前手动改写了这一段')
+  voice.toggleEdit(edits[0].index)
+  assert.equal(editor.getDraft(), '补充。前手动改写了这一段')
+})
+
+test('marks follow the editor through its own undo and redo, but not through a rewrite', async () => {
+  for (const rewrite of ['说明：嗯把这段话移走后', '前言：嗯把这段绘画移走后']) {
+    let draft = '说明：嗯把这段绘画移走后', revision = 1, calls = 0
+    let latest: DictationAction | undefined
+    const controller = createPassageRefinement(() => ({
+      readDraft: () => ({ text: draft, revision }),
+      replace(text, range) {
+        draft = draft.slice(0, range.start) + text + draft.slice(range.end)
+        return { kind: 'pending', pending: { fragment: text, afterRevision: revision++ } }
+      },
+    }), action => { latest = action })
+    const change = (text: string) => { draft = text; revision++; controller.sync() }
+    const shown = () => latest?.diff && [latest.kind, passageText(latest.diff)]
+    controller.attach({
+      plan: { model: 'm', refine: async () => { calls++; return { status: 'polished', text: '把这段会话移走' } } },
+      original: '嗯把这段绘画移走', showing: 'original',
+    }, { anchor: { draft, fragment: '嗯把这段绘画移走', start: 3, end: 11, revision } })
+    await controller.apply()
+    controller.sync()
+    const refined = draft
+    assert.equal(refined, '说明：把这段会话移走后')
+    // The refined text also occurs inside this mix, which must not shift the passage.
+    controller.toggle(latest!.diff!.findIndex(item => item.kind === 'edit' && item.before === '嗯'))
+    controller.sync()
+    const mixed = draft
+    assert.equal(mixed, '说明：嗯把这段会话移走后')
+    change(refined)
+    assert.deepEqual(shown(), ['undo', '把这段会话移走'])
+    change(mixed)
+    assert.deepEqual(shown(), ['undo', '嗯把这段会话移走'])
+    assert.equal(controller.locate()?.start, 3)
+    change(refined)
+    // Undoing the refinement itself leaves the original with a way back.
+    change('说明：嗯把这段绘画移走后')
+    assert.deepEqual(shown(), ['redo', '嗯把这段绘画移走'])
+    await controller.apply()
+    controller.sync()
+    assert.equal(draft, refined)
+    assert.deepEqual(shown(), ['undo', '把这段会话移走'])
+    // Neither unseen wording nor an earlier mix in changed surroundings is an undo.
+    change(rewrite)
+    assert.equal(latest, undefined)
+    assert.equal(controller.locate(), undefined)
+    assert.equal(calls, 1)
+  }
+})
+
+test('selected text can be refined without a dictation, sending only the trimmed selection on demand', async () => {
+  const { runtime, editor, voice, edit } = fixture()
+  const calls: string[] = []
+  const signals: AbortSignal[] = []
+  runtime.setRefinementPlan(async (session, signal) => {
+    calls.push(`plan/${session}`)
+    signals.push(signal)
+    return { model: 'model', automatic: true, async refine(text, _, trigger) {
+      calls.push(`${trigger}/${text}`)
+      return { status: 'polished', text: '先看日志' }
+    } }
+  })
+  const action = () => {
+    const state = voice.getSnapshot()
+    assert.ok(state.phase === 'idle')
+    return state.action
+  }
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+  const draft = '嗯先看日志 \n别的。嗯先看日志'
+  edit(draft, { start: 0, end: 0 })
+  voice.select()
+  await settle()
+  assert.deepEqual(calls, [])
+  assert.equal(action(), undefined)
+  // Growing a selection reuses one plan. Letting it go aborts the plan.
+  for (const end of [2, 7]) { edit(draft, { start: 0, end }); voice.select() }
+  await settle()
+  assert.equal(action()?.kind, 'selection')
+  assert.deepEqual(calls, ['plan/'])
+  edit(draft, { start: 3, end: 3 })
+  voice.select()
+  assert.equal(action(), undefined)
+  assert.equal(signals[0].aborted, true)
+  edit(draft, { start: 0, end: 7 })
+  voice.select()
+  await settle()
+  await voice.apply()
+  assert.deepEqual(calls, ['plan/', 'plan/', 'manual/嗯先看日志'])
+  assert.equal(editor.getDraft(), '先看日志 \n别的。嗯先看日志')
+  assert.equal(action()?.kind, 'undo')
+  await voice.apply()
+  assert.equal(editor.getDraft(), draft)
+  // Another selection takes the button. Dropping it brings the previous edit back.
+  edit(draft, { start: 8, end: 11 })
+  voice.select()
+  await settle()
+  assert.equal(action()?.kind, 'selection')
+  edit(draft, { start: 8, end: 8 })
+  voice.select()
+  assert.equal(action()?.kind, 'redo')
+})
+
+test('a selection offers nothing without a plan, after an edit, during recording or in another session', async () => {
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+  for (const change of ['none', 'blank', 'edit', 'recording', 'session'] as const) {
+    const { runtime, editor, voice, edit } = fixture()
+    let sent = 0
+    editor.sessionId = 'first'
+    runtime.setRefinementPlan(async () => change === 'none' ? undefined : {
+      model: 'model', async refine() { sent++; return { status: 'polished', text: '改写' } },
+    })
+    edit('前 X后', { start: 1, end: change === 'blank' ? 2 : 3 })
+    if (change === 'recording') await voice.start()
+    voice.select()
+    await settle()
+    const state = voice.getSnapshot()
+    if (change === 'edit' || change === 'session') assert.ok(state.phase === 'idle' && state.action?.kind === 'selection')
+    if (change === 'edit') edit('手动改过')
+    if (change === 'session') { editor.sessionId = 'second'; voice.sync() }
+    if (change === 'recording') assert.equal(voice.getSnapshot().phase, 'recording')
+    else assert.deepEqual(voice.getSnapshot(), { phase: 'idle' })
+    await voice.apply()
+    assert.equal(sent, 0)
+    voice.cancel()
+  }
+})
+
+test('cancelling a selected refinement keeps the text and its button ends with the selection', async () => {
+  const { editor, voice, edit } = fixture()
+  const called = Promise.withResolvers<AbortSignal>()
+  editor.refinement = { model: 'chosen', refine(_, signal) { called.resolve(signal); return new Promise(() => {}) } }
+  edit('前文字后', { start: 1, end: 3 })
+  voice.select()
+  const work = voice.apply()
+  const signal = await called.promise
+  await voice.apply()
+  await work
+  assert.equal(signal.aborted, true)
+  const state = voice.getSnapshot()
+  assert.ok(state.phase === 'idle' && state.action?.kind === 'selection')
+  edit('前文字后', { start: 1, end: 1 })
+  voice.select()
+  assert.deepEqual(voice.getSnapshot(), { phase: 'idle' })
+  assert.equal(editor.getDraft(), '前文字后')
 })

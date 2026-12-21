@@ -1,6 +1,9 @@
 export { createVoiceDictation, type DictationEditor, type VoiceDictation, type VoiceState, type VoiceFailure } from './dictation.js'
 export {
   createPassageRefinement,
+  isVisibleEdit,
+  passageMarks,
+  passageText,
   preparePassage,
   reanchorPassage,
   runRefinement,
@@ -9,14 +12,19 @@ export {
   type DraftSnapshot,
   type LocatedRange,
   type PassageAnchor,
+  type PassageDiff,
+  type PassageMark,
   type PassageRefinement,
+  type PassageSegment,
   type PendingAnchor,
+  type PlanRequest,
   type PlanScope,
   type PreparedPassage,
   type RefinementActionKind,
   type RefinementOutcome,
   type RefinementSurface,
   type ReplaceOutcome,
+  type TextRange,
   type VoiceRefinement,
 } from './refinement.js'
 export {

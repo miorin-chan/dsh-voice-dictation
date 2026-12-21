@@ -374,6 +374,19 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
     }
   }
 
+  /** Offer to refine the editor's selection while no dictation is running. */
+  function select() {
+    if (state.phase !== 'idle' || current) return
+    const { refinement, sessionId, workspaceId } = editor()
+    const range = editor().getRange()
+    history.select(range.end > range.start ? range : undefined, () => {
+      if (refinement) return { plan: refinement }
+      if (!runtime.refinementPlan) return
+      const { scope, promise } = beginPlan(runtime.refinementPlan, sessionId, workspaceId)
+      return { scope, plan: promise }
+    })
+  }
+
   return {
     getSnapshot: () => state,
     subscribe(listener: () => void) {
@@ -392,7 +405,9 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
       else if (state.phase === 'review') review(state.text)
       else if (state.phase === 'idle') history.sync()
     },
+    select,
     apply: history.apply,
+    toggleEdit: history.toggle,
     clearAction: history.clear,
   }
 }

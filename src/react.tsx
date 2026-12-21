@@ -114,6 +114,17 @@ export function createVoiceControls(React: VoiceReact, ui: VoicePrimitives) {
       field?.addEventListener('select', voice.sync)
       return () => field?.removeEventListener('select', voice.sync)
     }, [voice, state.phase, options.editorRef])
+    // Text fields report their selection through the document. Moving focus to the
+    // toolbar keeps the field's selection, so only read it while the field is active.
+    React.useEffect(() => {
+      if (expanded || options.disabled || typeof document === 'undefined') return
+      const read = () => {
+        const field = latest.current.editorRef.current
+        if (field && field === field.ownerDocument.activeElement) voice.select()
+      }
+      document.addEventListener('selectionchange', read)
+      return () => document.removeEventListener('selectionchange', read)
+    }, [voice, expanded, options.disabled])
     React.useEffect(() => {
       if (!expanded || typeof document === 'undefined') return
       const doc = rowRef.current?.ownerDocument ?? document
@@ -204,7 +215,8 @@ export function createVoiceControls(React: VoiceReact, ui: VoicePrimitives) {
         <Button ref={voice.triggerRef} type="button" size="sm" style={compact} data-voice-action="start" aria-label={m.start}
           disabled={disabled} onMouseDown={preserveSelection} onClick={voice.start}><Mic size={18} /></Button>
       </Tooltip>
-      {state.action && <RefinementControls action={state.action} apply={voice.apply} disabled={disabled} messages={m} />}
+      {state.action && <RefinementControls action={state.action} apply={voice.apply} toggle={voice.toggleEdit}
+        disabled={disabled} messages={m} />}
     </>
   }
 

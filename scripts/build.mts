@@ -26,7 +26,7 @@ function compile(outDir: string): void {
   // Inline only the matching algorithm. Keep all local modules shared across entries.
   buildSync({
     absWorkingDir: root, entryPoints: ['src/refinement.ts'], outfile: join(outDir, 'refinement.js'),
-    bundle: true, format: 'esm', target: 'es2022',
+    bundle: true, external: ['./passage-diff.js'], format: 'esm', target: 'es2022',
   })
 }
 

@@ -1,5 +1,6 @@
-import type { ButtonHTMLAttributes, ComponentType, ReactElement, RefObject } from 'react'
+import type { ButtonHTMLAttributes, ComponentType, CSSProperties, KeyboardEvent, ReactElement, RefObject } from 'react'
 import type { DictationAction } from './refinement.js'
+import { isVisibleEdit, type PassageDiff } from './passage-diff.js'
 import { refinementMessages, type RefinementMessages } from './refinement-messages.js'
 
 export { refinementMessages, type RefinementMessages }
@@ -46,6 +47,13 @@ const compact: RefinementButtonStyle = { flex: 'none', width: 28, padding: 0 }
 const flexNone: RefinementButtonStyle = { flex: 'none' }
 const secondary = { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' }
 const srOnly = { position: 'absolute' as const, width: 1, height: 1, overflow: 'hidden' as const, clipPath: 'inset(50%)' }
+const removed: CSSProperties = { color: 'var(--dsw-alias-state-error-primary)', textDecoration: 'line-through' }
+const rejected: CSSProperties = { color: 'var(--dsw-alias-label-tertiary)', textDecoration: 'line-through' }
+const added: CSSProperties = {
+  textDecoration: 'none', borderRadius: 3,
+  background: 'color-mix(in srgb, var(--dsw-alias-state-success-primary) 18%, transparent)',
+}
+const kept: CSSProperties = { textDecoration: 'underline dashed var(--dsw-alias-label-tertiary)', textUnderlineOffset: 3 }
 const preserveSelection = (event: { preventDefault(): void }) => event.preventDefault()
 
 /** Bind once at module scope. Shared across native composer and custom editors. */
@@ -86,12 +94,44 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
     </div>
   }
 
-  function RefinementModal({ action, messages: m, onClose }: {
-    action: DictationAction
+  /** Both wordings of every edit in one paragraph. Struck-through text is the one missing from the draft. */
+  function PassageDiffView({ diff, toggle, messages: m, disabled }: {
+    diff: PassageDiff
+    toggle: (index: number) => void
     messages: Readonly<RefinementMessages>
+    disabled?: boolean
+  }) {
+    return <p data-voice-diff="">
+      {diff.map((segment, index) => {
+        if (segment.kind === 'same') return <span key={index}>{segment.text}</span>
+        const { before, after, restored } = segment
+        if (!isVisibleEdit(segment)) return <span key={index}>{restored ? before : after}</span>
+        const label = `${m.before} ${before || '∅'} · ${m.after} ${after || '∅'}`
+        // An inline element wraps with the paragraph. A button would move as one block.
+        return <span key={index} role="button" tabIndex={disabled ? -1 : 0} aria-disabled={disabled} aria-pressed={!restored}
+          aria-label={label} title={restored ? m.reapplyEdit : m.restoreEdit} data-voice-edit={index}
+          style={{ cursor: disabled ? 'default' : 'pointer' }}
+          onClick={() => { if (!disabled) toggle(index) }}
+          onKeyDown={(event: KeyboardEvent) => {
+            if (disabled || event.repeat || event.key !== 'Enter' && event.key !== ' ') return
+            event.preventDefault()
+            toggle(index)
+          }}>
+          {before && (restored ? <span style={kept}>{before}</span> : <del style={removed}>{before}</del>)}
+          {after && (restored ? <del style={rejected}>{after}</del> : <ins style={added}>{after}</ins>)}
+        </span>
+      })}
+    </p>
+  }
+
+  function RefinementModal({ action, toggle, messages: m, disabled, onClose }: {
+    action: DictationAction
+    toggle: (index: number) => void
+    messages: Readonly<RefinementMessages>
+    disabled?: boolean
     onClose: () => void
   }) {
-    const { kind, model, original, versions, items, termCount } = action
+    const { kind, model, original, diff, items, termCount } = action
     const message = kind === 'stale' ? m.stale : kind === 'unchanged' ? m.unchanged : ''
     const termsText = termCount === undefined ? '' : termCount > 0 ? `${m.termsIncluded} ${termCount}` : m.termsNone
     const meta = [model, termsText].filter(Boolean).join(' · ')
@@ -106,37 +146,40 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
           <strong style={{ color: 'var(--dsw-alias-state-warn-primary)' }}>{m.warning}</strong>
           {items.map(({ before, after }, i) => <div key={i}>{before || '∅'} → {after || '∅'}</div>)}
         </section>}
-        <h4>{m.before}</h4><p>{original}</p>
-        {versions && <><h4>{m.after}</h4><p>{versions.refined}</p></>}
+        {diff ? <>
+          <PassageDiffView diff={diff} toggle={toggle} messages={m} disabled={disabled} />
+          <div style={secondary}>{m.switchHint}</div>
+        </> : <><h4>{m.before}</h4><p>{original}</p></>}
       </div>
     </Modal>
   }
 
-  function RefinementControls({ action, apply, messages: m, disabled }: {
+  function RefinementControls({ action, apply, toggle, messages: m, disabled }: {
     action: DictationAction
     apply: () => void
+    toggle: (index: number) => void
     messages: Readonly<RefinementMessages>
     disabled?: boolean
   }) {
     const [open, setOpen] = React.useState(false)
-    const { kind, model, versions, items, termsEnabled } = action
+    const { kind, model, diff, items, termsEnabled } = action
     const busy = kind === 'busy'
     const redo = kind === 'redo'
     const warn = kind === 'undo' && items.length > 0
     const details = kind === 'unchanged' || kind === 'stale'
     const message = kind === 'timeout' ? m.refineTimeout : kind === 'failed' ? m.refineFailed
       : kind === 'stale' ? m.stale : kind === 'unchanged' ? m.unchanged : ''
-    const title = busy ? `${m.busy} · ${m.keep}` : versions ? m[redo ? 'redo' : 'undo']
-      : details ? message : [message, m.refine].filter(Boolean).join(' · ')
-    const summary = [title, model, warn ? m.warning : '', details ? m.compare : !versions && termsEnabled ? m.terms : '']
+    const title = busy ? `${m.busy} · ${m.keep}` : diff ? m[redo ? 'redo' : 'undo']
+      : kind === 'selection' ? m.refineSelection : details ? message : [message, m.refine].filter(Boolean).join(' · ')
+    const summary = [title, model, warn ? m.warning : '', details ? m.compare : !diff && termsEnabled ? m.terms : '']
       .filter(Boolean).join(' · ')
     const diffItems = redo ? [] : items
     const hint = [summary, ...diffItems.map(({ before, after }) => `${before || '∅'} → ${after || '∅'}`)].join('\n')
     const ariaLabel = [summary, ...diffItems.map(({ before, after }) => `${m.before} ${before || '∅'} · ${m.after} ${after || '∅'}`)].join(' · ')
     const compareTitle = [m.compare, model, warn ? m.warning : ''].filter(Boolean).join(' · ')
-    const icon = busy ? <StateDot state="ongoing" /> : versions ? <HistoryIcon redo={redo} warn={warn} />
+    const icon = busy ? <StateDot state="ongoing" /> : diff ? <HistoryIcon redo={redo} warn={warn} />
       : details ? <Compare size={18} /> : message ? <Retry size={18} /> : <Refine size={18} />
-    const canInspect = !!(versions || details)
+    const canInspect = !!(diff || details)
     if (open && !canInspect) setOpen(false)
     return <>
       <Tooltip label={hint} portal side="top" align="end" maxWidth={360}>
@@ -146,14 +189,15 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
           {icon}{busy && m.keep}
         </Button>
       </Tooltip>
-      {versions && <Tooltip label={compareTitle} portal side="top" align="end">
+      {diff && <Tooltip label={compareTitle} portal side="top" align="end">
         <Button type="button" size="sm" style={compact} data-voice-action="compare" aria-label={compareTitle}
           aria-haspopup="dialog" onMouseDown={preserveSelection} onClick={() => setOpen(true)}>
           <Compare size={18} />
         </Button>
       </Tooltip>}
       <span role="status" style={srOnly}>{summary}</span>
-      {open && canInspect && <RefinementModal action={action} messages={m} onClose={() => setOpen(false)} />}
+      {open && canInspect && <RefinementModal action={action} toggle={toggle} messages={m} disabled={disabled}
+        onClose={() => setOpen(false)} />}
     </>
   }
 
