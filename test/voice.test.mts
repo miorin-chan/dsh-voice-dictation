@@ -137,11 +137,24 @@ test('insertTranscript and insertVoiceTranscript handle CJK, Latin, punctuation,
   assert.equal(err.name, 'RecordingError')
 })
 
+import { refinementMessages, voiceMessages } from '../dist/react.js'
+
+test('all eight DSH locales define complete voice and refinement labels', () => {
+  const keys = Object.keys(voiceMessages('en')).sort()
+  const refKeys = Object.keys(refinementMessages('en')).sort()
+  for (const locale of ['en', 'zh', 'ja', 'de', 'es', 'fr', 'pt', 'ru']) {
+    assert.deepEqual(Object.keys(voiceMessages(locale)).sort(), keys, locale)
+    assert.deepEqual(Object.keys(refinementMessages(locale)).sort(), refKeys, locale)
+  }
+})
+
 test('compiled entries stay self-contained and only React UI declarations use React types', async () => {
   const dir = new URL('../dist/', import.meta.url)
   for (const name of await readdir(dir)) {
     const source = await readFile(new URL(name, dir), 'utf8')
     assert.doesNotMatch(source, /(?:from |import\()["'](?:@deepseek-ai\/|@miorin\/|node:)/, name)
-    if (name !== 'react.d.ts') assert.doesNotMatch(source, /["']react(?:\/[^"']+)?["']/, name)
+    if (name !== 'react.d.ts' && name !== 'refinement-react.d.ts') {
+      assert.doesNotMatch(source, /["']react(?:\/[^"']+)?["']/, name)
+    }
   }
 })

@@ -1,5 +1,24 @@
 export { createVoiceDictation, type DictationEditor, type VoiceDictation, type VoiceState, type VoiceFailure } from './dictation.js'
-export type { DictationAction, DictationDifference, VoiceRefinement } from './refinement.js'
+export {
+  createPassageRefinement,
+  preparePassage,
+  reanchorPassage,
+  runRefinement,
+  type DictationAction,
+  type DictationDifference,
+  type DraftSnapshot,
+  type LocatedRange,
+  type PassageAnchor,
+  type PassageRefinement,
+  type PendingAnchor,
+  type PlanScope,
+  type PreparedPassage,
+  type RefinementActionKind,
+  type RefinementOutcome,
+  type RefinementSurface,
+  type ReplaceOutcome,
+  type VoiceRefinement,
+} from './refinement.js'
 export {
   Recording,
   RecordingError,

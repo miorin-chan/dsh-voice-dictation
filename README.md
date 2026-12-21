@@ -109,22 +109,28 @@ ctx.effect(() => {
 })
 ```
 
-After a complete insertion, the controller reads one plan.
-A missing or failed plan leaves the transcript intact.
+The controller reads the optional plan in parallel with transcription.
+A missing or slow plan never holds up the transcript.
+In manual mode, the original is inserted first; in automatic mode, the activity row shows a refining state
+with **Keep original** (and `Escape` keeps the original) before inserting once.
 The plugin handles consent, model, revision, term references and timeouts.
-A stale plan never resends text. Click the busy control to cancel.
-Retry a failed request manually. Undo and redo use local history.
-The comparison button opens the host Modal with both versions, the model and any changes worth checking.
+`refine(text, signal, trigger)` receives `auto` once or `manual` on demand
+and returns a structured `RefinementOutcome` (`polished`, `unchanged`, `timeout`,
+`failed`, `stale`, or `cancelled`) with optional `items` and `termCount`.
+Timeout and failure are shown distinctly and can be retried manually; `unchanged`
+and `stale` open the detail modal; undo and redo use local history.
 For custom integrations, a direct `refinement` takes precedence over the reader.
-Its `refine(text, signal, trigger)` receives `auto` once or `manual` on demand and returns `{ text, items? }`.
-The build inlines Draft Match for local positioning.
+The build inlines Draft Match for local positioning, and exports `@miorin/dsh-voice-dictation/refinement`
+and `@miorin/dsh-voice-dictation/refinement-react` so native and custom editors share one state machine,
+localization and UI.
 Only the transcript goes to `refine`.
-`RefinementButton` and `RecordingMeter` are also available from the factory for custom layouts.
+`RefinementControls`, `RefinementActivityRow` and `RecordingMeter` are also available
+from the factory for custom layouts.
 
 ## Without React
 
 Use `createVoiceDictation(runtime, () => editor)` and observe `subscribe` and `getSnapshot`.
-Call `start()`, `stop()`, `retry()`, `insertPending(truncate)` or `cancel()` as appropriate.
+Call `start()`, `stop()`, `keepOriginal()`, `retry()`, `insertPending(truncate)` or `cancel()` as appropriate.
 Call `sync()` on draft, selection and settings changes, `apply()` to activate the current refinement action,
 and `cancel()` on teardown.
 Browser visibility and keyboard handling belong to the React entry.

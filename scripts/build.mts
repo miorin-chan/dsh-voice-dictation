@@ -23,10 +23,10 @@ function compile(outDir: string): void {
     cwd: root,
     stdio: 'inherit',
   })
-  // Inline only the matching algorithm. Keep all local modules shared between the two entries.
+  // Inline only the matching algorithm. Keep all local modules shared across entries.
   buildSync({
     absWorkingDir: root, entryPoints: ['src/refinement.ts'], outfile: join(outDir, 'refinement.js'),
-    bundle: true, format: 'esm', target: 'es2022', external: ['./insert-draft.js'],
+    bundle: true, format: 'esm', target: 'es2022',
   })
 }
 

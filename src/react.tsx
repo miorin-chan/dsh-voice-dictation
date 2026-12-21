@@ -1,38 +1,27 @@
-import type { ButtonHTMLAttributes, ComponentType, ReactElement, RefObject } from 'react'
+import type { ComponentType, RefObject } from 'react'
 import { createVoiceDictation, type DictationEditor, type VoiceDictation, type VoiceState } from './dictation.js'
-import type { DictationAction } from './refinement.js'
 import { createVoiceRuntime, type VoiceRuntime } from './runtime.js'
 import { voiceMessages, type VoiceMessages } from './messages.js'
+import {
+  createRefinementControls, refinementMessages,
+  type RefinementButtonStyle, type RefinementMessages, type RefinementPrimitives, type RefinementReact,
+} from './refinement-react.js'
 
-export { voiceMessages, type VoiceMessages }
+export { createRefinementControls, refinementMessages, voiceMessages, type RefinementMessages, type RefinementPrimitives, type RefinementReact, type VoiceMessages }
 
 type Icon = ComponentType<{ size: number }>
 // Linked plugins can resolve a separate copy of the React declarations. Limit the
 // boundary to the hooks and props used here, avoiding nominal ref cleanup symbols.
 type Effect = (setup: () => void | (() => void), deps?: readonly unknown[]) => void
-export interface VoiceReact extends Pick<typeof import('react'), 'useCallback' | 'useMemo' | 'useRef' | 'useState' | 'useSyncExternalStore'> {
-  createElement(tag: string): ReactElement
-  Fragment: unknown
+export interface VoiceReact extends RefinementReact, Pick<typeof import('react'), 'useCallback' | 'useMemo' | 'useRef' | 'useSyncExternalStore'> {
   useEffect: Effect
   useLayoutEffect: Effect
 }
-export interface VoicePrimitives {
-  Button: ComponentType<Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'style'> & {
-    size: 'sm'; ref?: RefObject<HTMLButtonElement | null>; style?: typeof compact
-  }>
-  Tooltip: ComponentType<{
-    label: string; children: ReactElement<{}>; side: 'top'; portal: boolean
-    align?: 'end'; openOnClick?: boolean; maxWidth?: number
-  }>
-  StateDot: ComponentType<{ state: 'ongoing'; size?: number }>
-  Modal: ComponentType<{ open: boolean; onClose(): void; title: string; closeLabel: string; children: ReactElement }>
-  IconCompareSplitOutlineRegular: Icon
+export interface VoicePrimitives extends RefinementPrimitives {
   IconCloseOutlineRegular: Icon
   IconMicrophoneOutlineRegular: Icon
   IconStopFillRegular: Icon
-  IconRefreshOutlineRegular: Icon
-  IconSparkleRegular: Icon
-  IconWarningTriangleOutlineRegular: Icon
+  IconWarningTriangleOutlineRegular?: Icon
   isBehindModal?(element: HTMLElement | null): boolean
   observeComposition?(document: Document): { guards(event: KeyboardEvent): boolean; dispose(): void }
 }
@@ -64,17 +53,21 @@ export interface VoiceView extends VoiceDictation {
 }
 
 const unavailable = createVoiceRuntime()
-const compact = { flex: 'none' as const, width: 28, padding: 0 }
-const round = { ...compact, width: 32, height: 32, borderRadius: '50%', background: 'var(--dsw-specific-selector)' }
+const compact: RefinementButtonStyle = { flex: 'none', width: 28, padding: 0 }
+const round: RefinementButtonStyle = { flex: 'none', width: 32, height: 32, padding: 0, borderRadius: '50%', background: 'var(--dsw-specific-selector)' }
 const secondary = { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' }
 const preserveSelection = (event: { preventDefault(): void }) => event.preventDefault()
 
 /** Bind once at module scope. Both React and UI primitives come from the consuming DSH Client. */
 export function createVoiceControls(React: VoiceReact, ui: VoicePrimitives) {
-  const { Button, Tooltip, StateDot, Modal, IconCompareSplitOutlineRegular: Compare,
-    IconCloseOutlineRegular: Close, IconMicrophoneOutlineRegular: Mic,
-    IconStopFillRegular: Stop, IconRefreshOutlineRegular: Retry, IconSparkleRegular: Refine,
-    IconWarningTriangleOutlineRegular: Warning } = ui
+  const {
+    Button, Tooltip, StateDot,
+    IconCloseOutlineRegular: Close,
+    IconMicrophoneOutlineRegular: Mic,
+    IconStopFillRegular: Stop,
+    IconRefreshOutlineRegular: Retry,
+  } = ui
+  const { RefinementActivityRow, RefinementControls } = createRefinementControls(React, ui)
 
   function useVoiceDictation(options: VoiceOptions): VoiceView {
     const { runtime = unavailable, scopeKey, onActiveChange } = options
@@ -87,7 +80,8 @@ export function createVoiceControls(React: VoiceReact, ui: VoicePrimitives) {
     const { available, canOpenSettings } = React.useSyncExternalStore(runtime.subscribe, runtime.getSnapshot, runtime.getSnapshot)
     const state = React.useSyncExternalStore(voice.subscribe, voice.getSnapshot, voice.getSnapshot)
     const expanded = state.phase !== 'idle'
-    const busy = state.phase === 'requesting' || state.phase === 'recording' || state.phase === 'transcribing'
+    const busy = state.phase === 'requesting' || state.phase === 'recording'
+      || state.phase === 'transcribing' || state.phase === 'refining'
     React.useLayoutEffect(() => {
       latest.current = options
       voice.sync()
@@ -132,7 +126,8 @@ export function createVoiceControls(React: VoiceReact, ui: VoicePrimitives) {
         if (event.isComposing || event.keyCode === 229 || composition?.guards(event)) return
         event.preventDefault()
         event.stopPropagation()
-        cancel()
+        if (voice.getSnapshot().phase === 'refining') voice.keepOriginal()
+        else cancel()
       }
       function blur() { if (voice.getSnapshot().phase === 'recording') voice.cancel() }
       function visibility() {
@@ -201,56 +196,6 @@ export function createVoiceControls(React: VoiceReact, ui: VoicePrimitives) {
     </>
   }
 
-  function RefinementButton({ action, apply, messages: m, disabled }: {
-    action: DictationAction; apply: () => void; messages: Readonly<VoiceMessages>; disabled?: boolean
-  }) {
-    const { kind, model } = action
-    const items = kind === 'redo' ? [] : action.items ?? []
-    const passive = kind === 'warning' || kind === 'stale' || kind === 'unchanged', busy = kind === 'busy'
-    const title = [m[kind === 'failed' ? 'refineFailed' : kind], model, busy ? m.cancel : '', items.length && !passive ? m.warning : '']
-      .filter(Boolean).join(' · ')
-    const label = [title, ...items.map(({ before, after }) => `${m.before} ${before || '∅'} · ${m.after} ${after || '∅'}`)].join(' · ')
-    const hint = [title, ...items.map(({ before, after }) => `${before || '∅'} → ${after || '∅'}`)].join('\n')
-    return <Tooltip label={hint} portal side="top" align="end" openOnClick={passive} maxWidth={360}>
-      <Button type="button" size="sm" style={compact} data-voice-action={kind} aria-label={label}
-        disabled={!passive && disabled} aria-busy={busy} aria-disabled={passive || disabled}
-        onMouseDown={preserveSelection} onClick={passive || disabled ? undefined : apply}>
-        {busy ? <StateDot state="ongoing" /> : kind === 'unchanged' ? <span aria-hidden="true">=</span>
-          : passive ? <Warning size={18} /> : kind === 'refine' ? <Refine size={18} />
-          : kind === 'failed' ? <Retry size={18} /> : <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none">
-            <path d="M7.5 3 3 7.5 7.5 12 M3 7.5h9a5 5 0 0 1 0 10H8" stroke="currentColor" strokeWidth="1.45"
-              strokeLinecap="round" strokeLinejoin="round" transform={kind === 'redo' ? 'translate(20 0) scale(-1 1)' : undefined} />
-            {items.length > 0 && <circle cx="16" cy="3" r="3" fill="var(--dsw-alias-state-warn-primary)" />}
-          </svg>}
-      </Button>
-    </Tooltip>
-  }
-
-  function CompareVersions({ action, messages: m }: { action: DictationAction; messages: Readonly<VoiceMessages> }) {
-    const [open, show] = React.useState(false)
-    const { versions, model, items = [] } = action
-    if (!versions) return null
-    const title = [m.compare, model, items.length && action.kind === 'undo' ? m.warning : ''].filter(Boolean).join(' · ')
-    return <>
-      <Tooltip label={title} portal side="top" align="end">
-        <Button type="button" size="sm" style={compact} data-voice-action="compare" aria-label={title}
-          aria-haspopup="dialog" onClick={() => show(true)}><Compare size={18} /></Button>
-      </Tooltip>
-      {open && <Modal open onClose={() => show(false)} title={m.compare} closeLabel={m.close}>
-        <div style={{ maxHeight: '58dvh', overflowY: 'auto', overflowWrap: 'anywhere', fontSize: 13, lineHeight: 1.6,
-          whiteSpace: 'pre-wrap', userSelect: 'text' }}>
-          <div style={secondary}>{model}</div>
-          {items.length > 0 && <section style={{ marginBlock: 12 }}>
-            <strong style={{ color: 'var(--dsw-alias-state-warn-primary)' }}>{m.warning}</strong>
-            {items.map(({ before, after }, i) => <div key={i}>{before || '∅'} → {after || '∅'}</div>)}
-          </section>}
-          <h4>{m.before}</h4><p>{versions.original}</p>
-          <h4>{m.after}</h4><p>{versions.refined}</p>
-        </div>
-      </Modal>}
-    </>
-  }
-
   function VoiceTrigger({ voice }: { voice: VoiceView }) {
     const { state, messages: m, disabled } = voice
     if (!voice.available || state.phase !== 'idle') return null
@@ -259,13 +204,7 @@ export function createVoiceControls(React: VoiceReact, ui: VoicePrimitives) {
         <Button ref={voice.triggerRef} type="button" size="sm" style={compact} data-voice-action="start" aria-label={m.start}
           disabled={disabled} onMouseDown={preserveSelection} onClick={voice.start}><Mic size={18} /></Button>
       </Tooltip>
-      {state.action && <RefinementButton action={state.action} apply={voice.apply} disabled={disabled} messages={m} />}
-      {state.action?.versions && <CompareVersions action={state.action} messages={m} />}
-      <span role="status" style={{ ...secondary, minWidth: 0, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis',
-        ...(!state.action || state.action.kind !== 'failed' ? { position: 'absolute', width: 1, height: 1, clipPath: 'inset(50%)' } : {}) }}>
-        {state.action?.kind === 'failed' ? m.refineFailed : state.action?.kind === 'stale' ? m.stale
-          : state.action?.kind === 'unchanged' ? m.unchanged : state.action?.kind === 'undo' && state.action.items?.length ? m.warning : ''}
-      </span>
+      {state.action && <RefinementControls action={state.action} apply={voice.apply} disabled={disabled} messages={m} />}
     </>
   }
 
@@ -284,6 +223,9 @@ export function createVoiceControls(React: VoiceReact, ui: VoicePrimitives) {
       target?.focus({ preventScroll: true })
     }, [state.phase, rowRef, voice.editorRef])
     if (state.phase === 'idle' || !voice.available) return null
+    if (state.phase === 'refining') {
+      return <RefinementActivityRow rowRef={rowRef} model={state.model} onKeep={voice.keepOriginal} messages={m} />
+    }
     const cancelLabel = state.phase === 'review' ? m.discard : state.phase !== 'notice' ? m.cancel
       : state.reason === 'failed' ? m.discardAudio : m.close
     const message = state.phase === 'notice' ? m[state.reason]
@@ -337,5 +279,8 @@ export function createVoiceControls(React: VoiceReact, ui: VoicePrimitives) {
   function VoiceControls({ voice }: { voice: VoiceView }) {
     return voice.expanded ? <VoiceActivity voice={voice} /> : <VoiceTrigger voice={voice} />
   }
-  return { useVoiceDictation, VoiceControls, VoiceTrigger, VoiceActivity, RecordingMeter, RefinementButton }
+  return {
+    useVoiceDictation, VoiceControls, VoiceTrigger, VoiceActivity,
+    RecordingMeter, RefinementControls, RefinementActivityRow,
+  }
 }

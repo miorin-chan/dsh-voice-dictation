@@ -17,9 +17,17 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./refinement": {
+      "types": "./dist/refinement.d.ts",
+      "default": "./dist/refinement.js"
+    },
     "./react": {
       "types": "./dist/react.d.ts",
       "default": "./dist/react.js"
+    },
+    "./refinement-react": {
+      "types": "./dist/refinement-react.d.ts",
+      "default": "./dist/refinement-react.js"
     }
   },
   "files": [

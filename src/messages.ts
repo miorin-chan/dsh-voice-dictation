@@ -1,4 +1,6 @@
-const en = {
+import { refinementMessages, type RefinementMessages } from './refinement-messages.js'
+
+const enBase = {
   start: 'Start dictation', stop: 'Stop and transcribe', cancel: 'Cancel', close: 'Dismiss', discard: 'Discard transcript',
   discardAudio: 'Discard recording', cloud: 'Cloud', requesting: 'Connecting to microphone…', recording: 'Recording',
   transcribing: 'Transcribing…', waking: 'Waking up…', review: 'Review transcript', insert: 'Insert',
@@ -7,15 +9,13 @@ const en = {
   unavailable: 'Recording unavailable', deviceMissing: 'Microphone unavailable', permission: 'Allow microphone access',
   empty: 'No speech detected', interrupted: 'Recording interrupted', tooLarge: 'Invalid or oversized recording',
   notReady: 'Voice input is not ready', disconnected: 'Voice service disconnected',
-  refine: 'Refine dictation', busy: 'Refining…', refineFailed: 'Original kept. Retry refinement', undo: 'Undo refinement',
-  redo: 'Redo refinement', warning: 'Check these changes', before: 'Original', after: 'Refined',
-  stale: 'Settings changed. Original kept', unchanged: 'No changes',
-  compare: 'View refinement details',
 }
-export type VoiceMessages = typeof en
 
-const messages: Record<string, VoiceMessages> = {
-  en,
+type VoiceBaseMessages = typeof enBase
+export type VoiceMessages = RefinementMessages & VoiceBaseMessages
+
+const baseMessages: Record<string, VoiceBaseMessages> = {
+  en: enBase,
   zh: {
     start: '开始听写', stop: '停止并转写', cancel: '取消', close: '关闭提示', discard: '丢弃转写', discardAudio: '丢弃录音',
     cloud: '云端', requesting: '正在连接麦克风…', recording: '正在录音', transcribing: '正在转写…', waking: '正在唤醒…',
@@ -23,10 +23,6 @@ const messages: Record<string, VoiceMessages> = {
     retry: '重试转写', restart: '重新录音', failed: '转写失败，录音仍在', unavailable: '当前环境无法录音',
     deviceMissing: '麦克风不可用', permission: '请允许使用麦克风', empty: '没有听清，请再说一次', interrupted: '录音中断',
     tooLarge: '录音无效或过长', notReady: '语音输入尚未就绪', disconnected: '语音服务未连接',
-    refine: '润色本次听写', busy: '正在润色…', refineFailed: '已保留原文，点按重试润色', undo: '撤销润色', redo: '重做润色',
-    warning: '请核对口述变化', before: '原文', after: '润色后',
-    stale: '设置已更改，已保留原文', unchanged: '润色结果与原文相同',
-    compare: '查看润色详情',
   },
   ja: {
     start: '音声入力を開始', stop: '停止して文字起こし', cancel: 'キャンセル', close: '閉じる', discard: '文字起こしを破棄',
@@ -36,10 +32,6 @@ const messages: Record<string, VoiceMessages> = {
     failed: '文字起こしに失敗しました。録音は保持されています', unavailable: '録音できません', deviceMissing: 'マイクが使えません',
     permission: 'マイクの使用を許可してください', empty: '音声が検出されませんでした', interrupted: '録音が中断されました',
     tooLarge: '録音が無効または長すぎます', notReady: '音声入力の準備ができていません', disconnected: '音声サービスが切断されました',
-    refine: '音声入力を推敲', busy: '推敲中…', refineFailed: '原文を保持しました。推敲を再試行', undo: '推敲を取り消す',
-    redo: '推敲をやり直す', warning: '変更を確認', before: '原文', after: '推敲後',
-    stale: '設定が変更されたため原文を保持しました', unchanged: '変更なし',
-    compare: '推敲の詳細',
   },
   de: {
     start: 'Diktat starten', stop: 'Stoppen und transkribieren', cancel: 'Abbrechen', close: 'Schließen', discard: 'Text verwerfen',
@@ -50,11 +42,6 @@ const messages: Record<string, VoiceMessages> = {
     unavailable: 'Aufnahme nicht verfügbar', deviceMissing: 'Mikrofon nicht verfügbar', permission: 'Mikrofonzugriff erlauben',
     empty: 'Keine Sprache erkannt', interrupted: 'Aufnahme unterbrochen', tooLarge: 'Aufnahme ungültig oder zu lang',
     notReady: 'Spracheingabe nicht bereit', disconnected: 'Sprachdienst getrennt',
-    refine: 'Diktat überarbeiten', busy: 'Wird überarbeitet…', refineFailed: 'Original behalten. Erneut überarbeiten',
-    undo: 'Überarbeitung rückgängig machen', redo: 'Überarbeitung wiederherstellen', warning: 'Änderungen prüfen',
-    before: 'Original', after: 'Überarbeitet',
-    stale: 'Einstellungen geändert. Original beibehalten', unchanged: 'Keine Änderungen',
-    compare: 'Details anzeigen',
   },
   es: {
     start: 'Iniciar dictado', stop: 'Detener y transcribir', cancel: 'Cancelar', close: 'Cerrar', discard: 'Descartar texto',
@@ -65,10 +52,6 @@ const messages: Record<string, VoiceMessages> = {
     unavailable: 'No se puede grabar', deviceMissing: 'Micrófono no disponible', permission: 'Permite el acceso al micrófono',
     empty: 'No se detectó voz', interrupted: 'Grabación interrumpida', tooLarge: 'Grabación no válida o demasiado larga',
     notReady: 'La entrada de voz no está lista', disconnected: 'Servicio de voz desconectado',
-    refine: 'Pulir dictado', busy: 'Puliendo…', refineFailed: 'Original conservado. Volver a pulir', undo: 'Deshacer revisión',
-    redo: 'Rehacer revisión', warning: 'Revisa los cambios', before: 'Original', after: 'Revisión',
-    stale: 'Los ajustes cambiaron. Se conservó el original', unchanged: 'Sin cambios',
-    compare: 'Ver detalles',
   },
   fr: {
     start: 'Démarrer la dictée', stop: 'Arrêter et transcrire', cancel: 'Annuler', close: 'Fermer', discard: 'Supprimer le texte',
@@ -79,10 +62,6 @@ const messages: Record<string, VoiceMessages> = {
     unavailable: 'Enregistrement indisponible', deviceMissing: 'Micro indisponible', permission: 'Autorisez l’accès au micro',
     empty: 'Aucune voix détectée', interrupted: 'Enregistrement interrompu', tooLarge: 'Enregistrement invalide ou trop long',
     notReady: 'Saisie vocale non prête', disconnected: 'Service vocal déconnecté',
-    refine: 'Reformuler la dictée', busy: 'Reformulation…', refineFailed: 'Original conservé. Réessayer', undo: 'Annuler la reformulation',
-    redo: 'Rétablir la reformulation', warning: 'Vérifier les modifications', before: 'Original', after: 'Reformulation',
-    stale: 'Paramètres modifiés. Original conservé', unchanged: 'Aucune modification',
-    compare: 'Voir les détails',
   },
   pt: {
     start: 'Iniciar ditado', stop: 'Parar e transcrever', cancel: 'Cancelar', close: 'Fechar', discard: 'Descartar texto',
@@ -93,10 +72,6 @@ const messages: Record<string, VoiceMessages> = {
     unavailable: 'Gravação indisponível', deviceMissing: 'Microfone indisponível', permission: 'Permita o acesso ao microfone',
     empty: 'Nenhuma fala detectada', interrupted: 'Gravação interrompida', tooLarge: 'Gravação inválida ou muito longa',
     notReady: 'Entrada de voz não está pronta', disconnected: 'Serviço de voz desconectado',
-    refine: 'Revisar ditado', busy: 'Revisando…', refineFailed: 'Original mantido. Revisar novamente', undo: 'Desfazer revisão',
-    redo: 'Refazer revisão', warning: 'Confira as alterações', before: 'Original', after: 'Revisado',
-    stale: 'Configurações alteradas. Original mantido', unchanged: 'Sem alterações',
-    compare: 'Ver detalhes',
   },
   ru: {
     start: 'Начать диктовку', stop: 'Остановить и расшифровать', cancel: 'Отмена', close: 'Закрыть', discard: 'Удалить текст',
@@ -107,14 +82,18 @@ const messages: Record<string, VoiceMessages> = {
     unavailable: 'Запись недоступна', deviceMissing: 'Микрофон недоступен', permission: 'Разрешите доступ к микрофону',
     empty: 'Речь не обнаружена', interrupted: 'Запись прервана', tooLarge: 'Запись повреждена или слишком длинная',
     notReady: 'Голосовой ввод не готов', disconnected: 'Служба распознавания недоступна',
-    refine: 'Улучшить диктовку', busy: 'Улучшение…', refineFailed: 'Исходный текст сохранён. Повторить', undo: 'Отменить правку',
-    redo: 'Вернуть правку', warning: 'Проверьте изменения', before: 'Исходный текст', after: 'После правки',
-    stale: 'Настройки изменены. Исходный текст сохранён', unchanged: 'Без изменений',
-    compare: 'Подробности правки',
   },
 }
 
+const cache = new Map<string, Readonly<VoiceMessages>>()
+
 export function voiceMessages(locale: string): Readonly<VoiceMessages> {
   const language = locale.toLowerCase().split(/[-_]/)[0]
-  return Object.hasOwn(messages, language) ? messages[language] : en
+  const key = Object.hasOwn(baseMessages, language) ? language : 'en'
+  let value = cache.get(key)
+  if (!value) {
+    value = { ...refinementMessages(key), ...baseMessages[key] }
+    cache.set(key, value)
+  }
+  return value
 }

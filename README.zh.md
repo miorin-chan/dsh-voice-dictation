@@ -79,21 +79,24 @@ return <VoiceControls voice={voice} />
 钩子接收实际的 DSH `sessionId` 和 `workspaceId`，未知时省略。
 `scopeKey` 只用于本地隔离。
 
-完整插入后异步取一次计划，未安装、停用或读取失败时保留原文。
+转写时并行读取一次计划，未安装、停用或读取较慢时不会阻塞原文交付。
+手动模式先插入原文；自动模式在插入前进入润色等待行，可点「保留原文」或按 Esc 跳过本次润色并落盘原文。
 模型授权、术语参考、超时和修订号检查由润色插件负责。
-等待时再次点按可取消，失败可手动重试，设置过期时不重发。
-撤销和重做只使用本地历史。构建时内联 Draft Match 的精确匹配，草稿上下文留在编辑器。
-点按对照按钮可以查看模型、原文、润色结果及需核对的变化，不改变草稿。
+`refine(text, signal, trigger)` 首次自动处理传 `auto`，手动处理传 `manual`，
+返回结构化的 `RefinementOutcome`（`polished`、`unchanged`、`timeout`、`failed`、
+`stale` 或 `cancelled`，附带可选 `items` 与 `termCount`）。
+超时与失败会分别提示并支持手动重试，未改动或设置过期可点开详情弹窗；撤销和重做只使用本地历史。
+构建时内联 Draft Match 的精确匹配，草稿上下文留在编辑器。
+包内同时导出 `@miorin/dsh-voice-dictation/refinement` 与 `@miorin/dsh-voice-dictation/refinement-react`，
+供原生输入框与自建编辑器复用同一套润色状态机、八语文案与控件。
 
 也可以直接传入自定义 `refinement`，此时跳过计划读取。
-`refine(text, signal, trigger)` 首次自动处理传 `auto`，手动处理传 `manual`，
-成功返回 `{ text, items?: [{ before, after }, …] }`。
-自定义布局还能单独使用 `RecordingMeter` 和 `RefinementButton`。
+自定义布局还能单独使用 `RecordingMeter`、`RefinementActivityRow` 和 `RefinementControls`。
 
 ## 仅用核心
 
 调用 `createVoiceDictation(runtime, () => editor)`，通过 `subscribe` 和 `getSnapshot` 订阅。
-录音和确认使用 `start()`、`stop()`、`retry()`、`insertPending(truncate)`、`cancel()`。
+录音、等待和确认使用 `start()`、`stop()`、`keepOriginal()`、`retry()`、`insertPending(truncate)`、`cancel()`。
 草稿、选区和设置变化时调用 `sync()`，润色按钮调用 `apply()`。
 使用方处理键盘、页面隐藏和卸载时的取消。
 
