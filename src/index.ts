@@ -21,6 +21,7 @@ export {
 export {
   VoiceRuntime,
   createVoiceRuntime,
+  type VoiceRefinementPlan,
   type VoiceRuntimeSnapshot,
 } from './runtime.js'
 export type {

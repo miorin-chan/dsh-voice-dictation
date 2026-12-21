@@ -11,6 +11,8 @@ export interface DictationEditor {
   disabled?: boolean
   maxLength?: number
   onOverflow?(over: number): void
+  sessionId?: string | undefined
+  workspaceId?: string | undefined
   refinement?: VoiceRefinement
 }
 
@@ -40,7 +42,8 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
   const listeners = new Set<() => void>()
   let state: VoiceState = { phase: 'idle' }
   let current: Capture | undefined
-  const history = createRefinement(editor, action => publish({ phase: 'idle', action }))
+  let destination: Pick<DictationEditor, 'sessionId' | 'workspaceId'> | undefined
+  const history = createRefinement(editor, runtime, action => publish(action ? { phase: 'idle', action } : { phase: 'idle' }))
 
   function publish(next: VoiceState) {
     state = next
@@ -57,7 +60,17 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
     void run.recording?.dispose().catch(() => {})
   }
 
+  function active(run = current) {
+    if (current !== run) return false
+    if (!destination) return true
+    const { sessionId, workspaceId } = editor()
+    if (sessionId === destination.sessionId && workspaceId === destination.workspaceId) return true
+    cancel()
+    return false
+  }
+
   function cancel() {
+    destination = undefined
     release()
     history.clear()
     if (state.phase !== 'idle' || state.action) publish({ phase: 'idle' })
@@ -78,6 +91,8 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
   async function start() {
     if (current || state.phase === 'review' || editor().disabled || !runtime.getSnapshot().available) return
     history.clear()
+    const { sessionId, workspaceId } = editor()
+    destination = { sessionId, workspaceId }
     const run: Capture = {
       abort: new AbortController(), draft: editor().getDraft(), range: editor().getRange(),
       unsubscribe: runtime.subscribe(() => { if (!runtime.getSnapshot().available) cancel() }),
@@ -85,7 +100,7 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
     current = run
     publish({ phase: 'requesting' })
     const result = await runtime.catalog().catch(() => undefined)
-    if (run !== current) return
+    if (!active(run)) return
     if (!result?.ok) return notice('disconnected')
     const { selection, providers, maxDurationSeconds, maxAudioBytes } = result.value
     const provider = providers.find(item => item.id === selection.providerId)
@@ -100,7 +115,7 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
     try {
       const recording = run.recording = runtime.createRecording()
       await recording.start(error => captureFailed(run, error))
-      if (run !== current) return
+      if (!active(run)) return
       run.timer = setTimeout(() => { if (current === run) void stop() }, run.target.maxDurationSeconds * 1000)
       publish({ phase: 'recording', recording, startedAt: Date.now(), cloud, waking })
     } catch (error) {
@@ -116,7 +131,7 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
     publish({ phase: 'transcribing', cloud, waking })
     try {
       const wave = await run.recording.stop(maxDurationSeconds)
-      if (current !== run) return
+      if (!active(run)) return
       void run.recording.dispose().catch(() => {})
       run.recording = undefined
       if (!wave.length) return notice('empty')
@@ -129,10 +144,10 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
   }
 
   async function transcribe(run: Capture) {
-    if (!run.request || !run.target) return
+    if (!run.request || !run.target || !active(run)) return
     const { cloud } = run.target
     const result = await runtime.transcribe(run.request, run.abort.signal).catch(() => undefined)
-    if (run !== current) return
+    if (!active(run)) return
     if (!result?.ok) {
       if (result?.error.code === 'speech/invalid-audio') return notice('tooLarge')
       // Keep audio in memory only for an explicit retry with the same destination.
@@ -142,8 +157,8 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
       return publish({ phase: 'notice', reason: 'failed', cloud, code })
     }
     release()
-    const text = result.value.text.trim()
-    if (!text) return notice('empty')
+    const text = result.value.text
+    if (!text.trim()) return notice('empty')
     if (editor().disabled || editor().getDraft() !== run.draft) return review(text)
     insert(text, run.range, false)
   }
@@ -171,7 +186,7 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
   function insert(text: string, range: DraftRange, truncate: boolean) {
     const result = editor().insertText(text, { range, truncate })
     if (result.kind !== 'inserted') return review(text)
-    if (!result.truncated && editor().refinement) history.accept(text, result)
+    if (!result.truncated) void history.accept(text, result)
     else publish({ phase: 'idle' })
   }
 
@@ -183,10 +198,11 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
     },
     start, stop, retry, cancel,
     insertPending(truncate = false) {
-      if (state.phase !== 'review' || editor().disabled) return
+      if (state.phase !== 'review' || editor().disabled || !active()) return
       insert(state.text, editor().getRange(), truncate && !!state.overflow)
     },
     sync() {
+      if (!active()) return
       if (state.phase === 'review') review(state.text)
       else if (state.phase === 'idle') history.sync()
     },

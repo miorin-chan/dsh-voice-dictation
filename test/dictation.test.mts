@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   createVoiceDictation, createVoiceRuntime, insertTranscript, RecordingError,
-  type DictationEditor, type SpeechRemote, type SpeechRequest, type SpeechTranscript,
+  type DictationEditor, type SpeechRemote, type SpeechRequest, type SpeechTranscript, type VoiceRefinement,
 } from '../dist/index.js'
 
 const original = '先别提交，等我确认'
@@ -147,10 +147,12 @@ test('text-only refinement preserves the original on failure, toggles locally ac
   await voice.apply()
   assert.equal(editor.getDraft(), `前${original}后`)
   await voice.apply()
-  assert.deepEqual(voice.getSnapshot(), { phase: 'idle', action: { kind: 'undo', model: 'chosen', items } })
+  const versions = { original, refined: '先提交，等我确认' }
+  assert.deepEqual(voice.getSnapshot(), { phase: 'idle', action: { kind: 'undo', model: 'chosen', items, versions } })
   edit('补充。' + editor.getDraft())
   await voice.apply()
   assert.equal(editor.getDraft(), `补充。前${original}后`)
+  assert.deepEqual(voice.getSnapshot(), { phase: 'idle', action: { kind: 'redo', model: 'chosen', items, versions } })
   await voice.apply()
   assert.equal(editor.getDraft(), '补充。前先提交，等我确认后')
   edit(editor.getDraft().repeat(2))
@@ -199,4 +201,125 @@ test('an oversized suggestion leaves the accepted text intact and offers no undo
   assert.equal(voice.getSnapshot().phase, 'idle')
   await voice.apply()
   assert.deepEqual(overflow, [3])
+})
+
+test('one plan handles automatic failure, manual retry and local history for the exact transcript', async () => {
+  const { runtime, voice, editor, speech, edit } = fixture()
+  editor.sessionId = 's'
+  editor.workspaceId = 'w'
+  const transcript = `\n${original}  `
+  speech.transcribe = async () => success(transcript)
+  const calls: string[] = []
+  const signals: AbortSignal[] = []
+  runtime.setRefinementPlan(async (id, signal, workspace) => {
+    calls.push(`${id}/${workspace}`)
+    signals.push(signal)
+    return { model: 'model', automatic: true, revision: 3, async refine(text, _, trigger) {
+      calls.push(`${trigger}/${text}`)
+      if (trigger === 'auto') throw new Error('timeout')
+      return { text: '改写后的听写' }
+    } }
+  })
+  await voice.start()
+  await voice.stop()
+  await Promise.resolve()
+  assert.equal(editor.getDraft(), `前${transcript}后`)
+  assert.equal(signals[0]?.aborted, false)
+  await voice.apply()
+  assert.equal(editor.getDraft(), '前改写后的听写后')
+  edit('追加。' + editor.getDraft())
+  edit(editor.getDraft() + '。再追加')
+  await voice.apply()
+  assert.equal(editor.getDraft(), `追加。前${transcript}后。再追加`)
+  await voice.apply()
+  assert.deepEqual(calls, ['s/w', `auto/${transcript}`, `manual/${transcript}`])
+  voice.clearAction()
+  assert.equal(signals[0].aborted, true)
+})
+
+test('raw or unavailable plans allow immediate insertion, stale and unchanged plans never resend', async () => {
+  for (const mode of ['raw', 'unavailable', 'stale', 'unchanged']) {
+    const { runtime, voice, editor } = fixture()
+    const calls: string[] = []
+    runtime.setRefinementPlan(async (sessionId, _, workspaceId) => {
+      calls.push(`plan/${sessionId}/${workspaceId}`)
+      if (mode === 'raw') return
+      if (mode === 'unavailable') throw new Error('offline')
+      return { model: 'apple', revision: 5, async refine(text, _, trigger) {
+        calls.push(trigger)
+        if (mode === 'stale') throw new Error('stale')
+        return { text }
+      } }
+    })
+    await voice.start()
+    await voice.stop()
+    await voice.apply()
+    await voice.apply()
+    const model = mode === 'stale' || mode === 'unchanged'
+    assert.deepEqual(calls, ['plan//undefined', ...model ? ['manual'] : []])
+    const state = voice.getSnapshot()
+    assert.ok(state.phase === 'idle')
+    assert.equal(state.action?.kind, model ? mode : undefined)
+    assert.equal(editor.getDraft(), `前${original}后`)
+  }
+})
+
+test('late plans cannot act after sending, changing workspace or replacing the inserted passage', async () => {
+  for (const change of ['sent', 'workspace', 'copy']) {
+    const { runtime, editor, voice, edit } = fixture()
+    const plan = Promise.withResolvers<VoiceRefinement>()
+    let calls = 0
+    editor.workspaceId = 'first'
+    runtime.setRefinementPlan(() => plan.promise)
+    await voice.start()
+    await voice.stop()
+    assert.deepEqual(voice.getSnapshot(), { phase: 'idle' })
+    if (change === 'sent') voice.clearAction()
+    if (change === 'workspace') { editor.workspaceId = 'other'; voice.sync() }
+    if (change === 'copy') edit(`前手动写入后，副本${original}。`)
+    plan.resolve({ model: 'test', automatic: true, async refine() { calls++; return { text: 'edited' } } })
+    await plan.promise
+    await voice.apply()
+    assert.equal(calls, 0)
+    assert.deepEqual(voice.getSnapshot(), { phase: 'idle' })
+  }
+})
+
+test('cancelling a busy action keeps the original and ignores late model results', async () => {
+  const { voice, runtime, editor } = fixture()
+  const model = Promise.withResolvers<{ text: string }>()
+  const called = Promise.withResolvers<AbortSignal>()
+  runtime.setRefinementPlan(async () => ({ model: 'chosen', automatic: true,
+    refine(_, signal) { called.resolve(signal); return model.promise },
+  }))
+  await voice.start()
+  await voice.stop()
+  const signal = await called.promise
+  await voice.apply()
+  assert.equal(signal.aborted, true)
+  model.resolve({ text: 'ignored' })
+  await model.promise
+  assert.equal(editor.getDraft(), `前${original}后`)
+  const state = voice.getSnapshot()
+  assert.ok(state.phase === 'idle' && state.action?.kind === 'refine')
+})
+
+test('a changed destination cannot receive recognition or an earlier pending transcript', async () => {
+  for (const stage of ['recognition', 'review']) {
+    const { runtime, editor, speech, voice, edit } = fixture()
+    let reads = 0
+    runtime.setRefinementPlan(async () => { reads++; return undefined })
+    await voice.start()
+    if (stage === 'recognition') speech.transcribe = async () => { editor.sessionId = 'other'; return success() }
+    else edit('edited')
+    await voice.stop()
+    if (stage === 'review') {
+      assert.equal(voice.getSnapshot().phase, 'review')
+      editor.workspaceId = 'changed'
+      voice.insertPending()
+    }
+    assert.equal(voice.getSnapshot().phase, 'idle')
+    assert.equal(reads, 0)
+    assert.equal(editor.getDraft(), stage === 'review' ? 'edited' : '前X后')
+  }
 })

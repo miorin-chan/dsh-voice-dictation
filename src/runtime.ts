@@ -4,6 +4,7 @@
  */
 
 import { Recording, type VoiceRecordingHandle } from './capture.js'
+import type { VoiceRefinement } from './refinement.js'
 import type {
   SpeechCatalog,
   SpeechRemote,
@@ -23,9 +24,15 @@ export interface VoiceRuntimeSnapshot {
 
 const DISABLED_SNAPSHOT: VoiceRuntimeSnapshot = { available: false, canOpenSettings: false }
 
+/** Optional Cordis plan reader. The signal outlives transcription and covers manual actions. */
+export type VoiceRefinementPlan = (
+  sessionId: string, signal: AbortSignal, workspaceId?: string,
+) => Promise<VoiceRefinement | undefined>
+
 export class VoiceRuntime {
   private speech: SpeechRemote | null = null
   private openSettingsFn: (() => void) | undefined
+  private readPlan?: VoiceRefinementPlan
   private readonly recordingFactory: () => VoiceRecordingHandle
   private snapshot: VoiceRuntimeSnapshot = DISABLED_SNAPSHOT
   private readonly listeners = new Set<() => void>()
@@ -59,6 +66,18 @@ export class VoiceRuntime {
 
   openSettings(): void {
     this.openSettingsFn?.()
+  }
+
+  setRefinementPlan(readPlan: VoiceRefinementPlan): void {
+    this.readPlan = readPlan
+  }
+
+  clearRefinementPlan(readPlan: VoiceRefinementPlan): void {
+    if (this.readPlan === readPlan) this.readPlan = undefined
+  }
+
+  get refinementPlan(): VoiceRefinementPlan | undefined {
+    return this.readPlan
   }
 
   subscribe = (listener: () => void): (() => void) => {

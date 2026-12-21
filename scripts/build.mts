@@ -11,6 +11,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { buildSync } from 'esbuild'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const dist = join(root, 'dist')
@@ -21,6 +22,11 @@ function compile(outDir: string): void {
   execFileSync(process.execPath, [tsc, '-p', join(root, 'tsconfig.build.json'), '--outDir', outDir], {
     cwd: root,
     stdio: 'inherit',
+  })
+  // Inline only the matching algorithm. Keep all local modules shared between the two entries.
+  buildSync({
+    absWorkingDir: root, entryPoints: ['src/refinement.ts'], outfile: join(outDir, 'refinement.js'),
+    bundle: true, format: 'esm', target: 'es2022', external: ['./insert-draft.js'],
   })
 }
 

@@ -95,8 +95,8 @@ export function insertTranscript(
   max = Number.POSITIVE_INFINITY,
   options?: { readonly truncate?: boolean },
 ): InsertResult {
-  const spoken = transcript.trim()
-  if (spoken.length === 0) return { kind: 'empty' }
+  const spoken = transcript
+  if (!spoken.trim()) return { kind: 'empty' }
 
   // A DOM selection uses UTF-16 offsets. Never slice between the halves of a code point.
   const selection = clampRange(range, draft.length)

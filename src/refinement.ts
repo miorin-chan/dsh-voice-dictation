@@ -1,11 +1,14 @@
+import { locateExact } from '@miorin/draft-match'
 import type { DictationEditor } from './dictation.js'
 import { insertTranscript, type DraftRange, type InsertResult } from './insert-draft.js'
+import type { VoiceRuntime } from './runtime.js'
 
 export interface DictationDifference { readonly before: string; readonly after: string }
 export interface DictationAction {
-  readonly kind: 'refine' | 'busy' | 'failed' | 'undo' | 'redo' | 'warning'
+  readonly kind: 'refine' | 'busy' | 'failed' | 'undo' | 'redo' | 'warning' | 'stale' | 'unchanged'
   readonly model: string
   readonly items?: readonly DictationDifference[]
+  readonly versions?: { readonly original: string; readonly refined: string }
 }
 
 /** A consumer supplies this only when text processing is enabled. No audio or draft context is sent. */
@@ -22,7 +25,7 @@ type Inserted = Extract<InsertResult, { kind: 'inserted' }>
 interface Passage {
   span: Inserted
   original: string
-  revision?: number
+  provider: VoiceRefinement
   refined?: string
   action: DictationAction
   pending?: AbortController
@@ -32,16 +35,22 @@ interface Passage {
 function locate(span: Inserted, draft: string): DraftRange | undefined {
   if (draft === span.text) return { start: span.start, end: span.end }
   if (Array.from(span.inserted.trim()).length < 4) return
-  const start = draft.indexOf(span.inserted)
-  if (start < 0 || draft.indexOf(span.inserted, start + 1) >= 0
-    || span.text.indexOf(span.inserted) !== span.start || span.text.lastIndexOf(span.inserted) !== span.start) return
-  return { start, end: start + span.inserted.length }
+  const previous = locateExact(span.text, span.inserted)
+  const next = locateExact(draft, span.inserted)
+  if (previous.kind !== 'unique' || previous.start !== span.start || next.kind !== 'unique') return
+  // A copy elsewhere can be the only match left after editing the original.
+  if (span.text.slice(0, span.start) !== draft.slice(0, next.start)
+    && span.text.slice(span.end) !== draft.slice(next.end)) return
+  return { start: next.start, end: next.end }
 }
 
 /** History belongs to one accepted insertion. Never replay a model call to switch versions. */
-export function createRefinement(editor: () => DictationEditor, publish: (action?: DictationAction) => void) {
+export function createRefinement(editor: () => DictationEditor, runtime: VoiceRuntime, publish: (action?: DictationAction) => void) {
   let passage: Passage | undefined
+  let lifetime: { scope: AbortController; current(): boolean } | undefined
   function clear() {
+    lifetime?.scope.abort()
+    lifetime = undefined
     if (!passage) return
     const previous = passage
     passage = undefined
@@ -49,16 +58,23 @@ export function createRefinement(editor: () => DictationEditor, publish: (action
     publish()
   }
   function update(entry: Passage, kind: DictationAction['kind'], items = entry.action.items) {
-    entry.action = { kind, model: entry.action.model, items }
+    const versions = entry.refined === undefined ? undefined : { original: entry.original, refined: entry.refined }
+    entry.action = { kind, model: entry.action.model, items, versions }
     publish(entry.action)
   }
   function sync() {
+    if (lifetime && !lifetime.current()) return clear()
     if (!passage) return
     const target = editor()
-    const range = locate(passage.span, target.getDraft())
-    const changed = target.refinement?.model !== passage.action.model || target.refinement?.revision !== passage.revision
+    const draft = target.getDraft()
+    const range = locate(passage.span, draft)
+    const changed = !lifetime && (target.refinement?.model !== passage.action.model
+      || target.refinement?.revision !== passage.provider.revision)
     if (!range || (passage.refined === undefined && changed)) clear()
-    else return range
+    else {
+      if (draft !== passage.span.text) passage.span = { ...passage.span, ...range, text: draft }
+      return range
+    }
   }
   function replace(entry: Passage, text: string, kind: 'undo' | 'redo', items?: readonly DictationDifference[]) {
     const range = sync()
@@ -85,32 +101,58 @@ export function createRefinement(editor: () => DictationEditor, publish: (action
     const { kind } = entry.action
     if (kind === 'undo') return replace(entry, entry.original, 'redo')
     if (kind === 'redo' && entry.refined) return replace(entry, entry.refined, 'undo')
-    const provider = editor().refinement
-    if (!provider || kind === 'warning' || entry.pending) return
+    if (entry.pending) {
+      entry.pending.abort()
+      entry.pending = undefined
+      return update(entry, 'refine')
+    }
+    if (kind !== 'refine' && kind !== 'failed') return
     const pending = entry.pending = new AbortController()
     update(entry, 'busy')
     let result: Awaited<ReturnType<VoiceRefinement['refine']>>
     try {
-      result = await provider.refine(entry.original, pending.signal, trigger)
+      result = await entry.provider.refine(entry.original, pending.signal, trigger)
       if (!result.text.trim()) throw new Error('Empty refinement')
-    } catch {
+    } catch (error) {
+      if (pending.signal.aborted) return
       entry.pending = undefined
-      if (entry === passage && sync()) update(entry, 'failed')
+      if (entry !== passage || !sync()) return
+      if (error instanceof Error && error.message === 'stale') return update(entry, 'stale')
+      if (error instanceof Error && error.message === 'cancelled') return clear()
+      update(entry, 'failed')
       return
     }
+    if (pending.signal.aborted) return
     entry.pending = undefined
     if (entry !== passage || !sync()) return
+    if (result.text === entry.original) return update(entry, 'unchanged')
     entry.refined = result.text
     replace(entry, result.text, 'undo', result.items)
   }
-  return {
-    clear, sync, apply: () => apply('manual'),
-    accept(original: string, span: Inserted) {
-      const provider = editor().refinement
-      if (!provider) return publish()
-      passage = { original, span, revision: provider.revision, action: { kind: 'refine', model: provider.model } }
-      publish(passage.action)
-      if (provider.automatic) void apply('auto')
-    },
+  function activate(original: string, span: Inserted, provider: VoiceRefinement) {
+    passage = { original, span, provider, action: { kind: 'refine', model: provider.model } }
+    if (!sync()) return
+    publish(passage.action)
+    if (provider.automatic) void apply('auto')
   }
+  async function accept(original: string, span: Inserted) {
+    const { refinement, sessionId, workspaceId } = editor()
+    if (refinement) return activate(original, span, refinement)
+    const readPlan = runtime.refinementPlan
+    if (!readPlan) return publish()
+    // A slow or absent plugin must never hold up the accepted transcript.
+    const scope = new AbortController()
+    lifetime = {
+      scope, current: () => runtime.refinementPlan === readPlan && editor().sessionId === sessionId
+        && editor().workspaceId === workspaceId,
+    }
+    publish()
+    let provider: VoiceRefinement | undefined
+    try { provider = await readPlan(sessionId ?? '', scope.signal, workspaceId) }
+    catch { /* An unavailable optional service means plain dictation. */ }
+    if (scope.signal.aborted) return
+    if (!provider || !lifetime.current()) return clear()
+    activate(original, span, provider)
+  }
+  return { clear, sync, apply: () => apply('manual'), accept }
 }

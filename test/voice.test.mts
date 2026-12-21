@@ -141,7 +141,7 @@ test('compiled entries stay self-contained and only React UI declarations use Re
   const dir = new URL('../dist/', import.meta.url)
   for (const name of await readdir(dir)) {
     const source = await readFile(new URL(name, dir), 'utf8')
-    assert.doesNotMatch(source, /(?:from |import\()["'](?:@deepseek-ai\/|node:)/, name)
+    assert.doesNotMatch(source, /(?:from |import\()["'](?:@deepseek-ai\/|@miorin\/|node:)/, name)
     if (name !== 'react.d.ts') assert.doesNotMatch(source, /["']react(?:\/[^"']+)?["']/, name)
   }
 })

@@ -7,10 +7,11 @@
 
 ## 准备
 
-新接口在发布前使用[本地构建和链接](README.md#local-development)。
+新接口在发布前使用[本地构建和链接](README.md#local-development)，先构建相邻的 Draft Match。
 消费插件把本包列为开发依赖，由客户端构建内联。
 沿用插件现有的 `createVoiceRuntime()` 实例，在 `remote.speech` 挂载和卸载时分别调用 `attach(speech)`、`detach(speech)`。
 可选的设置入口配对调用 `setOpenSettings(open)` 和 `clearOpenSettings(open)`。
+录音使用浏览器默认麦克风。DSH 0.3.0-rc.4 的原生录音设备选择保存在原生界面内部。
 
 在客户端模块顶层绑定一次。`locale` 传当前界面语言，控件自带 DSH 八语文案。
 两个例子中的回调和引用由各自编辑器提供。
@@ -31,7 +32,7 @@ const { useVoiceDictation, VoiceControls, VoiceTrigger, VoiceActivity } = create
 
 ```tsx
 const voice = useVoiceDictation({
-  runtime, locale, scopeKey: sessionKey, editorRef: textareaRef, disabled: locked,
+  runtime, locale, sessionId, workspaceId, scopeKey: sessionKey, editorRef: textareaRef, disabled: locked,
   getDraft: () => draftRef.current,
   getRange: () => readTextareaSelection(textareaRef.current, draftRef.current.length),
   insertText(text, { range }) {
@@ -54,7 +55,7 @@ return voice.expanded ? <VoiceActivity voice={voice} /> : <VoiceTrigger voice={v
 
 ```tsx
 const voice = useVoiceDictation({
-  runtime: voiceRuntime, locale, scopeKey: JSON.stringify([workspaceId, sessionId, closing]),
+  runtime: voiceRuntime, locale, sessionId, workspaceId, scopeKey: JSON.stringify([workspaceId, sessionId, closing]),
   editorRef: addRef, disabled: draftLocked || isSubmitting || isRecalling || storageInUse || !destination,
   getDraft: getDraftText, getRange, insertText: insertDraftText, maxLength: MAX_TEXT,
   onActiveChange: onVoiceActiveChange,
@@ -71,12 +72,22 @@ return <VoiceControls voice={voice} />
 
 ## 可选口述润色
 
-不传 `refinement` 即可独立听写。
-接入时把[文本适配器](README.md#optional-refinement)传给钩子，提供模型显示名、是否自动处理和设置修订号。
-`refine(text, signal, trigger)` 只接收本段文字、取消信号和触发方式。
-自动首次处理传 `auto`，按钮点击和重试传 `manual`。
-成功返回 `{ text, items?: [{ before, after }, …] }`，失败或超时让 Promise 拒绝，保留原文并提供重试。
-授权、会话上下文和请求实现归适配器。撤销、重做仅使用本地历史。
+录音只走 `remote.speech`。
+在客户端按[接入示例](README.md#optional-refinement)注册 `runtime.setRefinementPlan(readPlan)`，
+销毁时调用 `runtime.clearRefinementPlan(readPlan)`。
+`readPlan` 通过客户端 Cordis 事件 `miorin/dictation-refine/plan` 获取可选计划。
+钩子接收实际的 DSH `sessionId` 和 `workspaceId`，未知时省略。
+`scopeKey` 只用于本地隔离。
+
+完整插入后异步取一次计划，未安装、停用或读取失败时保留原文。
+模型授权、术语参考、超时和修订号检查由润色插件负责。
+等待时再次点按可取消，失败可手动重试，设置过期时不重发。
+撤销和重做只使用本地历史。构建时内联 Draft Match 的精确匹配，草稿上下文留在编辑器。
+点按对照按钮可以查看模型、原文、润色结果及需核对的变化，不改变草稿。
+
+也可以直接传入自定义 `refinement`，此时跳过计划读取。
+`refine(text, signal, trigger)` 首次自动处理传 `auto`，手动处理传 `manual`，
+成功返回 `{ text, items?: [{ before, after }, …] }`。
 自定义布局还能单独使用 `RecordingMeter` 和 `RefinementButton`。
 
 ## 仅用核心
