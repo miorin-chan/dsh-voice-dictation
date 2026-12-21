@@ -2,7 +2,7 @@
 
 All notable changes to `@miorin/dsh-voice-dictation` will be documented in this file.
 
-## Unreleased
+## 0.2.0 — 2026-12-21
 
 - Compare a refinement over the text field itself, with word-level marks, and switch single edits or the whole passage.
   The comparison follows the editor's own undo and redo, and replaces the details window.
@@ -12,10 +12,12 @@ All notable changes to `@miorin/dsh-voice-dictation` will be documented in this 
   and `RefinementControls` requires `toggle`, `review` and `editor`.
 - `connectVoice(ctx)` follows the speech service, the voice settings page and the refinement plan in one call.
 - **Breaking:** `createVoiceRuntime` is replaced by `connectVoice` or `new VoiceRuntime()`.
-  The aliases `clampSelectionRange`, `DraftSelectionRange`, `insertVoiceTranscript`, `VoiceInsertOutcome`
-  and `RemoteResult` are removed. Use `clampRange`, `DraftRange`, `insertTranscript` and `SpeechRemoteResult`.
-- **Breaking:** Dictation always inserts the full text. `maxLength`, `onOverflow`, `insertPending(truncate)`
-  and the overflow results are removed, and `insertText` receives the range as its second argument.
+  The aliases `clampSelectionRange`, `DraftSelectionRange`, `insertVoiceTranscript`,
+  `VoiceInsertOutcome` and `RemoteResult` are removed.
+  Use `clampRange`, `DraftRange`, `insertTranscript` and `SpeechRemoteResult`.
+- **Breaking:** Dictation always inserts the full text.
+  `maxLength`, `onOverflow`, `insertPending(truncate)` and the overflow results are removed,
+  and `insertText` receives the range as its second argument.
   Editors with a length limit check it on submit.
 
 ## 0.1.0 — 2026-12-10
