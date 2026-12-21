@@ -21,9 +21,10 @@ pnpm add -D @miorin/dsh-voice-dictation@link:../../packages/dsh-voice-dictation
 
 Call `connectVoice(ctx)` once in the Client's `apply` and pass the result to every editor as `runtime`.
 It follows the optional `remote.speech` service, the voice settings page and the refinement plan,
-and releases them with `ctx`. The microphone stays hidden until the speech service mounts.
+and releases them with `ctx`.
+The microphone stays hidden until the speech service mounts.
 The recorder uses the browser's default microphone.
-DSH 0.3.0-rc.4 keeps its microphone choice in the native UI.
+DSH keeps its microphone choice in the native UI.
 Bind controls once at module scope and pass the current UI language as `locale`.
 
 ```tsx
@@ -67,7 +68,8 @@ On submit, `voice.clearAction()` forgets refinement without losing a separate pe
 ## Sideby Note example
 
 Use the existing draft writer, current selection and clipboard feedback.
-Check any length limit when the note is submitted. Dictation always inserts the full text.
+Check any length limit when the note is submitted.
+Dictation always inserts the full text.
 
 ```tsx
 const voice = useVoiceDictation({
