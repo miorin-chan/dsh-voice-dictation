@@ -102,12 +102,6 @@ export function createVoiceControls(React: VoiceReact, ui: VoicePrimitives, crea
       restore.current = voice
       voice.cancel()
     }, [voice])
-    React.useEffect(() => {
-      if (state.phase !== 'review') return
-      const field = options.editorRef.current
-      field?.addEventListener('select', voice.sync)
-      return () => field?.removeEventListener('select', voice.sync)
-    }, [voice, state.phase, options.editorRef])
     // Text fields report their selection through the document. Moving focus to the
     // toolbar keeps the field's selection, so only read it while the field is active.
     React.useEffect(() => {
@@ -235,7 +229,6 @@ export function createVoiceControls(React: VoiceReact, ui: VoicePrimitives, crea
     const cancelLabel = state.phase === 'review' ? m.discard : state.phase !== 'notice' ? m.cancel
       : state.reason === 'failed' ? m.discardAudio : m.close
     const message = state.phase === 'notice' ? m[state.reason]
-      : state.phase === 'review' ? state.overflow ? m.overflow.replace('{count}', String(state.overflow.over)) : m.review
       : state.phase === 'transcribing' && state.waking ? m.waking : m[state.phase]
     const retryLabel = state.phase === 'notice' && state.reason === 'failed' ? m.retry : m.restart
     const settings = state.phase === 'notice' && state.reason === 'notReady' && voice.openSettings
@@ -264,10 +257,8 @@ export function createVoiceControls(React: VoiceReact, ui: VoicePrimitives, crea
             <div tabIndex={0} style={{ maxHeight: '7em', overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
               userSelect: 'text', color: 'var(--dsw-alias-label-primary)' }}>{state.text}</div>
           </details>
-          <Button type="button" size="sm" data-voice-action="insert" disabled={disabled || !state.canInsert}
-            onMouseDown={preserveSelection} onClick={() => voice.insertPending(!!state.overflow)}>
-            {state.overflow ? m.truncate : m.insert}
-          </Button>
+          <Button type="button" size="sm" data-voice-action="insert" disabled={disabled}
+            onMouseDown={preserveSelection} onClick={voice.insertPending}>{m.insert}</Button>
           {voice.copyText && <Button type="button" size="sm" data-voice-action="copy" onMouseDown={preserveSelection}
             onClick={() => voice.copyText?.(state.text)}>{m.copy}</Button>}
         </>}

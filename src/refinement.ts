@@ -54,7 +54,6 @@ export interface LocatedRange { readonly start: number; readonly end: number; re
 export type ReplaceOutcome =
   | { readonly kind: 'applied'; readonly anchor: PassageAnchor }
   | { readonly kind: 'pending'; readonly pending: PendingAnchor }
-  | { readonly kind: 'overflow' }
   | { readonly kind: 'failed' }
 
 export interface RefinementSurface {
@@ -307,11 +306,6 @@ export function createPassageRefinement(
     const draft = host.readDraft()?.text ?? ''
     const result = host.replace(text, range)
     if (passage !== entry) return
-    if (result.kind === 'overflow') {
-      // Keep an existing local version when a redo temporarily overflows; drop a brand-new oversized result.
-      if (!entry.diff) clear()
-      return
-    }
     if (result.kind === 'failed') return clear()
     if (result.kind === 'applied') { entry.anchor = result.anchor; entry.pendingAnchor = undefined }
     else {

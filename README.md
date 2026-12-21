@@ -46,7 +46,7 @@ const voice = useVoiceDictation({
   runtime, locale, sessionId, workspaceId, scopeKey: sessionKey, editorRef: textareaRef, disabled: locked,
   getDraft: () => draftRef.current,
   getRange: () => readTextareaSelection(textareaRef.current, draftRef.current.length),
-  insertText(text, { range }) {
+  insertText(text, range) {
     const result = insertTranscript(draftRef.current, text, range)
     if (result.kind === 'inserted') {
       draftRef.current = result.text
@@ -66,25 +66,23 @@ On submit, `voice.clearAction()` forgets refinement without losing a separate pe
 
 ## Sideby Note example
 
-Use the existing bounded writer, current selection and clipboard feedback.
-Keep `maxLength` equal to the writer's limit.
+Use the existing draft writer, current selection and clipboard feedback.
+Check any length limit when the note is submitted. Dictation always inserts the full text.
 
 ```tsx
 const voice = useVoiceDictation({
   runtime: voiceRuntime, locale, sessionId, workspaceId, scopeKey: JSON.stringify([workspaceId, sessionId, closing]),
   editorRef: addRef, disabled: draftLocked || isSubmitting || isRecalling || storageInUse || !destination,
-  getDraft: getDraftText, getRange, insertText: insertDraftText, maxLength: MAX_TEXT,
+  getDraft: getDraftText, getRange, insertText: insertDraftText,
   onActiveChange: onVoiceActiveChange,
   copyText: text => { void copyText(text).then(ok => report(ok ? 'copied' : 'copyFailed')) },
-  onOverflow: over => report('refinementOverflow', { count: String(over) }),
 })
 const blocksSubmitOrRecall = voice.busy || voice.state.phase === 'review'
 return <VoiceControls voice={voice} />
 ```
 
 Return `{ kind: 'blocked' }` if a write is unsafe.
-The hook observes textarea selection changes during review.
-For selection changes outside DOM `select` events, call `voice.sync()`.
+A pending transcript goes to the selection at the moment the user inserts it.
 Change `scopeKey` when the target changes.
 
 ## Optional refinement
@@ -130,7 +128,7 @@ from the factory for custom layouts.
 ## Without React
 
 Use `createVoiceDictation(runtime, () => editor)` and observe `subscribe` and `getSnapshot`.
-Call `start()`, `stop()`, `keepOriginal()`, `retry()`, `insertPending(truncate)` or `cancel()` as appropriate.
+Call `start()`, `stop()`, `keepOriginal()`, `retry()`, `insertPending()` or `cancel()` as appropriate.
 Call `sync()` on draft, selection and settings changes, `apply()` to activate the current refinement action,
 and `cancel()` on teardown.
 Call `select()` when the selection changes to offer refinement for the selected text.

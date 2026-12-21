@@ -10,10 +10,8 @@ import type { SpeechRequest } from './types.js'
 export interface DictationEditor {
   getDraft(): string
   getRange(): DraftRange
-  insertText(text: string, options: { range: DraftRange; truncate: boolean }): InsertResult | { kind: 'blocked' }
+  insertText(text: string, range: DraftRange): InsertResult | { kind: 'blocked' }
   disabled?: boolean
-  maxLength?: number
-  onOverflow?(over: number): void
   sessionId?: string | undefined
   workspaceId?: string | undefined
   refinement?: VoiceRefinement
@@ -28,7 +26,7 @@ export type VoiceState =
   | ({ phase: 'transcribing' } & Destination)
   | { phase: 'refining'; model: string; original: string }
   | { phase: 'notice'; reason: VoiceFailure; cloud?: boolean; code?: string }
-  | { phase: 'review'; text: string; overflow?: Extract<InsertResult, { kind: 'overflow' }>; canInsert: boolean }
+  | { phase: 'review'; text: string }
 
 interface PendingPlan {
   readonly scope: PlanScope
@@ -73,14 +71,10 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
     replace(text, range) {
       const target = editor()
       const draft = target.getDraft()
-      const preview = insertTranscript(draft, text, range, target.maxLength)
-      if (preview.kind === 'overflow') {
-        target.onOverflow?.(preview.over)
-        return { kind: 'overflow' }
-      }
+      const preview = insertTranscript(draft, text, range)
       if (preview.kind !== 'inserted' || preview.text === draft) return { kind: 'failed' }
-      const result = target.insertText(text, { range, truncate: false })
-      if (result.kind !== 'inserted' || result.truncated) return { kind: 'failed' }
+      const result = target.insertText(text, range)
+      if (result.kind !== 'inserted') return { kind: 'failed' }
       return { kind: 'applied', anchor: toAnchor(result) }
     },
   })
@@ -307,19 +301,7 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
       latePlan?.scope.abort()
       return review(deliveryText, prepared)
     }
-    // If an auto-refined suggestion overflows maxLength while the original fits, keep the full original.
-    if (prepared?.showing === 'refined' && target.maxLength !== undefined) {
-      const refinedPreview = insertTranscript(run.draft, deliveryText, run.range, target.maxLength)
-      if (refinedPreview.kind === 'overflow') {
-        const rawPreview = insertTranscript(run.draft, original, run.range, target.maxLength)
-        if (rawPreview.kind === 'inserted') {
-          target.onOverflow?.(refinedPreview.over)
-          prepared.scope?.abort()
-          return insert(original, run.range, false)
-        }
-      }
-    }
-    insert(deliveryText, run.range, false, prepared, latePlan)
+    insert(deliveryText, run.range, prepared, latePlan)
   }
 
   async function retry() {
@@ -336,35 +318,16 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
       clearReview()
       reviewPrepared = prepared
     }
-    const target = editor()
-    const draft = target.getDraft(), range = target.getRange()
-    const preview = insertTranscript(draft, text, range, target.maxLength)
-    const overflow = preview.kind === 'overflow' ? preview : undefined
-    const canInsert = !overflow || insertTranscript(draft, text, range, target.maxLength, { truncate: true }).kind === 'inserted'
-    if (state.phase === 'review' && state.text === text && state.canInsert === canInsert
-      && state.overflow?.over === overflow?.over && state.overflow?.remaining === overflow?.remaining) return
-    publish({ phase: 'review', text, overflow, canInsert })
+    if (state.phase !== 'review' || state.text !== text) publish({ phase: 'review', text })
   }
 
-  function insert(
-    text: string,
-    range: DraftRange,
-    truncate: boolean,
-    prepared?: PreparedPassage,
-    latePlan?: PendingPlan,
-  ) {
-    const result = editor().insertText(text, { range, truncate })
+  function insert(text: string, range: DraftRange, prepared?: PreparedPassage, latePlan?: PendingPlan) {
+    const result = editor().insertText(text, range)
     if (result.kind !== 'inserted') {
       latePlan?.scope.abort()
       return review(text, prepared)
     }
     reviewPrepared = undefined
-    if (result.truncated) {
-      prepared?.scope?.abort()
-      latePlan?.scope.abort()
-      publish({ phase: 'idle' })
-      return
-    }
     if (prepared) {
       history.attach(prepared, { anchor: toAnchor(result) })
     } else if (latePlan) {
@@ -394,15 +357,13 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
       return () => { listeners.delete(listener) }
     },
     start, stop, retry, cancel, keepOriginal,
-    insertPending(truncate = false) {
+    insertPending() {
       if (state.phase !== 'review' || editor().disabled || !active()) return
-      const prepared = reviewPrepared
-      insert(state.text, editor().getRange(), truncate && !!state.overflow, prepared)
+      insert(state.text, editor().getRange(), reviewPrepared)
     },
     sync() {
       if (!active()) return
       if (state.phase === 'refining') current?.checkPlan?.()
-      else if (state.phase === 'review') review(state.text)
       else if (state.phase === 'idle') history.sync()
     },
     select,

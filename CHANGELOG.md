@@ -14,6 +14,9 @@ All notable changes to `@miorin/dsh-voice-dictation` will be documented in this 
 - **Breaking:** `createVoiceRuntime` is replaced by `connectVoice` or `new VoiceRuntime()`.
   The aliases `clampSelectionRange`, `DraftSelectionRange`, `insertVoiceTranscript`, `VoiceInsertOutcome`
   and `RemoteResult` are removed. Use `clampRange`, `DraftRange`, `insertTranscript` and `SpeechRemoteResult`.
+- **Breaking:** Dictation always inserts the full text. `maxLength`, `onOverflow`, `insertPending(truncate)`
+  and the overflow results are removed, and `insertText` receives the range as its second argument.
+  Editors with a length limit check it on submit.
 
 ## 0.1.0 — 2026-12-10
 

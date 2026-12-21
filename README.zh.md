@@ -36,7 +36,7 @@ const voice = useVoiceDictation({
   runtime, locale, sessionId, workspaceId, scopeKey: sessionKey, editorRef: textareaRef, disabled: locked,
   getDraft: () => draftRef.current,
   getRange: () => readTextareaSelection(textareaRef.current, draftRef.current.length),
-  insertText(text, { range }) {
+  insertText(text, range) {
     const result = insertTranscript(draftRef.current, text, range)
     if (result.kind === 'inserted') writeAndRestoreCaret(result.text, result.end)
     return result
@@ -51,24 +51,22 @@ return voice.expanded ? <VoiceActivity voice={voice} /> : <VoiceTrigger voice={v
 
 ## 边记部
 
-沿用当前选区读取、限长写入和复制反馈。
-`maxLength` 与写入函数使用相同上限，编辑器拒绝写入时返回 `{ kind: 'blocked' }`。
+沿用当前选区读取、草稿写入和复制反馈。
+听写总是插入全文，字数上限由编辑器在提交时检查。编辑器拒绝写入时返回 `{ kind: 'blocked' }`。
 
 ```tsx
 const voice = useVoiceDictation({
   runtime: voiceRuntime, locale, sessionId, workspaceId, scopeKey: JSON.stringify([workspaceId, sessionId, closing]),
   editorRef: addRef, disabled: draftLocked || isSubmitting || isRecalling || storageInUse || !destination,
-  getDraft: getDraftText, getRange, insertText: insertDraftText, maxLength: MAX_TEXT,
+  getDraft: getDraftText, getRange, insertText: insertDraftText,
   onActiveChange: onVoiceActiveChange,
   copyText: text => { void copyText(text).then(ok => report(ok ? 'copied' : 'copyFailed')) },
-  onOverflow: over => report('refinementOverflow', { count: String(over) }),
 })
 const blocksSubmitOrRecall = voice.busy || voice.state.phase === 'review'
 return <VoiceControls voice={voice} />
 ```
 
-`editorRef` 限定 Esc 归属，并在确认插入时监听文本框 `select` 事件。
-其他选区变更可主动调用 `voice.sync()`。
+`editorRef` 限定 Esc 归属。待确认的文字插入到点击「插入」时的选区。
 编辑目标改变时更新 `scopeKey`，卸载时钩子自动取消旧操作。
 
 ## 可选口述润色
@@ -99,7 +97,7 @@ return <VoiceControls voice={voice} />
 ## 仅用核心
 
 调用 `createVoiceDictation(runtime, () => editor)`，通过 `subscribe` 和 `getSnapshot` 订阅。
-录音、等待和确认使用 `start()`、`stop()`、`keepOriginal()`、`retry()`、`insertPending(truncate)`、`cancel()`。
+录音、等待和确认使用 `start()`、`stop()`、`keepOriginal()`、`retry()`、`insertPending()`、`cancel()`。
 草稿、选区和设置变化时调用 `sync()`，润色按钮调用 `apply()`。
 选区变化时调用 `select()` 可提供「润色选中文字」。
 `action.diff` 是按词划分的改动，用 `toggleEdit(index)` 切换一处，用 `toggleEdit()` 切换整段。

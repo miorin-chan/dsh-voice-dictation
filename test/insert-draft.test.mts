@@ -7,14 +7,14 @@ function parse(marked: string) {
   return { text: marked.replace(/[‹›]/g, ''), start: marked.indexOf('‹'), end: marked.indexOf('›') - 1 }
 }
 
-function insert(draft: string, spoken: string, max?: number, truncate?: boolean) {
+function insert(draft: string, spoken: string) {
   const { text, ...range } = parse(draft)
-  return insertTranscript(text, spoken, range, max, { truncate })
+  return insertTranscript(text, spoken, range)
 }
 
-function inserted(result: string, truncated = 0) {
+function inserted(result: string) {
   const { text, start, end } = parse(result)
-  return { kind: 'inserted', text, inserted: text.slice(start, end), start, end, truncated }
+  return { kind: 'inserted', text, inserted: text.slice(start, end), start, end }
 }
 
 const placements: Record<string, [draft: string, spoken: string, result: string][]> = {
@@ -48,8 +48,9 @@ const placements: Record<string, [draft: string, spoken: string, result: string]
     ['hello ‹old› world', 'new', 'hello ‹new› world'],
     ['甲‹乙›丙', '丁', '甲‹丁›丙'],
   ],
-  'an emoji before the caret stays whole': [
+  'a surrogate pair before the caret counts as one character': [
     ['Ship 🚀‹›', 'today', 'Ship 🚀‹ today›'],
+    ['𠮷‹›', 'ok', '𠮷‹ok›'],
   ],
 }
 
@@ -71,20 +72,4 @@ test('ranges are ordered, clamped and never split a code point', () => {
   assert.deepEqual(insertTranscript('abc', 'X', { start: 1, end: 99 }), inserted('a‹ X›'))
   assert.deepEqual(insertTranscript('🚀', '好', { start: 1, end: 1 }), inserted('‹好›🚀'))
   assert.deepEqual(insertTranscript('🚀', '好', { start: 0, end: 1 }), inserted('‹好›'))
-})
-
-test('a limit counts the text left after replacing the selection', () => {
-  assert.deepEqual(insert('‹›', 'a'.repeat(280), 280), inserted(`‹${'a'.repeat(280)}›`))
-  assert.deepEqual(insert('‹›', 'a'.repeat(281), 280), { kind: 'overflow', remaining: 280, over: 1 })
-  assert.deepEqual(insert('hello ‹world›', 'abcd', 10), inserted('hello ‹abcd›'))
-  assert.deepEqual(insert('hello ‹world›', 'abcde', 10), { kind: 'overflow', remaining: 4, over: 1 })
-})
-
-test('truncation is explicit and needs room for at least one character', () => {
-  assert.deepEqual(insert('‹›', 'ok', 10, true), inserted('‹ok›'))
-  assert.deepEqual(insert('‹›', 'abcdef', 3, true), inserted('‹abc›', 3))
-  assert.deepEqual(insert('hello‹›', 'worldwide', 10, true), inserted('hello‹ worl›', 5))
-  for (const truncate of [false, true]) {
-    assert.deepEqual(insert('‹›中中', '好', 2, truncate), { kind: 'overflow', remaining: 0, over: 1 })
-  }
 })

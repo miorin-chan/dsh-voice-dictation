@@ -1,6 +1,6 @@
 /**
- * Pure cursor-aware transcript insertion with CJK/Latin boundary spacing,
- * surrogate-pair handling, and optional character-limit overflow or truncation.
+ * Pure cursor-aware transcript insertion with CJK/Latin boundary spacing
+ * and surrogate-pair handling.
  */
 
 export interface DraftRange {
@@ -15,12 +15,6 @@ export type InsertResult =
       readonly inserted: string
       readonly start: number
       readonly end: number
-      readonly truncated: number
-    }
-  | {
-      readonly kind: 'overflow'
-      readonly remaining: number
-      readonly over: number
     }
   | { readonly kind: 'empty' }
 
@@ -44,18 +38,9 @@ function firstChar(text: string): string | undefined {
   return code === undefined ? undefined : String.fromCodePoint(code)
 }
 
-function charBefore(text: string, end: number): string | undefined {
-  if (end <= 0) return undefined
-  const tail = text.charCodeAt(end - 1)
-  if (tail >= 0xdc00 && tail <= 0xdfff && end >= 2) {
-    const code = text.codePointAt(end - 2)
-    if (code !== undefined) return String.fromCodePoint(code)
-  }
-  return text[end - 1]
-}
-
 function lastChar(text: string): string | undefined {
-  return charBefore(text, text.length)
+  const code = text.codePointAt(text.length - 2)
+  return code !== undefined && code > 0xffff ? String.fromCodePoint(code) : text.at(-1)
 }
 
 function clampIndex(value: number, length: number): number {
@@ -72,16 +57,9 @@ export function clampRange(range: DraftRange, length: number): DraftRange {
   return start <= end ? { start, end } : { start: end, end: start }
 }
 
-/** Edit a draft by inserting `transcript`, reporting overflow or truncating when `max` is bounded. */
-export function insertTranscript(
-  draft: string,
-  transcript: string,
-  range: DraftRange,
-  max = Number.POSITIVE_INFINITY,
-  options?: { readonly truncate?: boolean },
-): InsertResult {
-  const spoken = transcript
-  if (!spoken.trim()) return { kind: 'empty' }
+/** Insert `transcript` over `range`, with a space wherever two words would touch. */
+export function insertTranscript(draft: string, transcript: string, range: DraftRange): InsertResult {
+  if (!transcript.trim()) return { kind: 'empty' }
 
   // A DOM selection uses UTF-16 offsets. Never slice between the halves of a code point.
   const selection = clampRange(range, draft.length)
@@ -89,58 +67,10 @@ export function insertTranscript(
   const end = selection.end === selection.start ? start : selection.end + Number(splitsPair(draft, selection.end))
   const before = draft.slice(0, start)
   const after = draft.slice(end)
-  const left = needsSpace(lastChar(before), firstChar(spoken)) ? ' ' : ''
-  const right = needsSpace(lastChar(spoken), firstChar(after)) ? ' ' : ''
-  const inserted = `${left}${spoken}${right}`
-  const remaining = max - (draft.length - (end - start))
-
-  if (inserted.length <= remaining) {
-    return {
-      kind: 'inserted',
-      text: `${before}${inserted}${after}`,
-      inserted,
-      start,
-      end: start + inserted.length,
-      truncated: 0,
-    }
-  }
-
-  if (options?.truncate !== true) {
-    return { kind: 'overflow', remaining, over: Math.max(1, inserted.length - remaining) }
-  }
-
-  if (remaining <= 0) {
-    return { kind: 'overflow', remaining, over: Math.max(1, inserted.length) }
-  }
-
-  let keep = Math.min(spoken.length, Math.max(0, remaining - left.length))
-  while (keep > 0) {
-    if (splitsPair(spoken, keep)) {
-      keep -= 1
-      continue
-    }
-    const tail = charBefore(spoken, keep)
-    if (tail === undefined || WHITESPACE.test(tail)) {
-      keep -= 1
-      continue
-    }
-    const tailSpace = needsSpace(tail, firstChar(after)) ? ' ' : ''
-    if (left.length + keep + tailSpace.length <= remaining) {
-      const kept = spoken.slice(0, keep)
-      const actual = `${left}${kept}${tailSpace}`
-      return {
-        kind: 'inserted',
-        text: `${before}${actual}${after}`,
-        inserted: actual,
-        start,
-        end: start + actual.length,
-        truncated: spoken.length - kept.length,
-      }
-    }
-    keep -= 1
-  }
-
-  return { kind: 'overflow', remaining, over: Math.max(1, inserted.length - remaining) }
+  const left = needsSpace(lastChar(before), firstChar(transcript)) ? ' ' : ''
+  const right = needsSpace(lastChar(transcript), firstChar(after)) ? ' ' : ''
+  const inserted = `${left}${transcript}${right}`
+  return { kind: 'inserted', text: `${before}${inserted}${after}`, inserted, start, end: start + inserted.length }
 }
 
 function splitsPair(text: string, index: number): boolean {

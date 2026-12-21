@@ -34,9 +34,9 @@ function fixture() {
   runtime.attach(speech)
   const editor: DictationEditor = {
     getDraft: () => draft, getRange: () => range,
-    insertText(text, options) {
+    insertText(text, range) {
       inserts++
-      const result = insertTranscript(draft, text, options.range, editor.maxLength, options)
+      const result = insertTranscript(draft, text, range)
       if (result.kind === 'inserted') draft = result.text
       return result
     },
@@ -124,30 +124,33 @@ test('unprepared providers and oversized or invalid audio never offer audio repl
   assert.equal(sent, 1)
 })
 
-test('review uses the new selection, requires explicit truncation and drops refinement history on truncation', async () => {
-  const { editor, voice, speech, edit } = fixture()
-  editor.maxLength = 4
+test('a changed draft asks before inserting, keeps the text while writes are blocked and uses the latest selection', async () => {
+  const { editor, voice, speech, edit, inserts } = fixture()
   editor.refinement = {
     model: 'test', automatic: true,
-    refine: async text => ({ status: 'polished', text }),
+    refine: async () => ({ status: 'polished', text: '🙂好' }),
   }
   speech.transcribe = async () => success('🙂好啊')
   await voice.start()
   edit('新草稿', { start: 0, end: 0 })
   await voice.stop()
-  assert.deepEqual(voice.getSnapshot(), {
-    phase: 'review', text: '🙂好啊', canInsert: false,
-    overflow: { kind: 'overflow', over: 3, remaining: 1 },
-  })
+  const pending = { phase: 'review', text: '🙂好' }
+  assert.deepEqual(voice.getSnapshot(), pending)
+  assert.equal(inserts(), 0)
   edit('新草稿', { start: 1, end: 2 })
+  const write = editor.insertText
+  editor.insertText = () => ({ kind: 'blocked' })
   voice.insertPending()
   assert.equal(editor.getDraft(), '新草稿')
-  voice.insertPending(true)
-  assert.equal(editor.getDraft(), '新🙂稿')
-  assert.deepEqual(voice.getSnapshot(), { phase: 'idle' })
+  assert.deepEqual(voice.getSnapshot(), pending)
+  editor.insertText = write
+  voice.insertPending()
+  assert.equal(editor.getDraft(), '新🙂好稿')
+  const { phase, action } = voice.getSnapshot() as { phase: string; action?: DictationAction }
+  assert.deepEqual([phase, action?.kind, action?.original], ['idle', 'undo', '🙂好啊'])
 })
 
-test('auto refinement runs before a single insertion and preserves original on keepOriginal or overflow', async () => {
+test('auto refinement runs before a single insertion and preserves original on keepOriginal', async () => {
   // Normal auto mode: enters refining, inserts once with undo + termCount.
   {
     const { editor, voice, inserts } = fixture()
@@ -203,23 +206,6 @@ test('auto refinement runs before a single insertion and preserves original on k
     assert.equal(editor.getDraft(), `前${original}后`)
     const snap = voice.getSnapshot()
     assert.ok(snap.phase === 'idle' && snap.action?.kind === 'refine')
-  }
-  // Auto-refined text that overflows maxLength while original fits keeps original and reports overflow.
-  {
-    const { editor, voice, inserts } = fixture()
-    editor.maxLength = original.length + 2
-    const overflows: number[] = []
-    editor.onOverflow = over => overflows.push(over)
-    editor.refinement = {
-      model: 'Apple', automatic: true,
-      refine: async text => ({ status: 'polished', text: text + '，好吗' }),
-    }
-    await voice.start()
-    await voice.stop()
-    assert.equal(inserts(), 1)
-    assert.deepEqual(overflows, [3])
-    assert.equal(editor.getDraft(), `前${original}后`)
-    assert.deepEqual(voice.getSnapshot(), { phase: 'idle' })
   }
 })
 
@@ -299,28 +285,6 @@ test('automatic refinement cannot overwrite a manual edit or outlive settings ch
     }
     voice.cancel()
   }
-})
-
-test('an oversized manual suggestion leaves the accepted text intact and offers no undo for an unapplied edit', async () => {
-  const { editor, voice } = fixture()
-  editor.maxLength = original.length + 2
-  const overflow: number[] = []
-  editor.onOverflow = over => overflow.push(over)
-  editor.refinement = {
-    model: 'chosen',
-    async refine(text, _, trigger) {
-      assert.equal(trigger, 'manual')
-      return { status: 'polished', text: text + '，好吗', items: [{ before: '', after: '，好吗' }] }
-    },
-  }
-  await voice.start()
-  await voice.stop()
-  await voice.apply()
-  assert.deepEqual(overflow, [3])
-  assert.equal(editor.getDraft(), `前${original}后`)
-  assert.equal(voice.getSnapshot().phase, 'idle')
-  await voice.apply()
-  assert.deepEqual(overflow, [3])
 })
 
 test('one plan handles automatic timeout, manual retry and local history for the exact transcript', async () => {
