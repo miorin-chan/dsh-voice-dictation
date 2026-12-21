@@ -80,9 +80,9 @@ export function createVoiceControls(React: VoiceReact, ui: VoicePrimitives, crea
       latest.current = options
       voice.sync()
     })
-    React.useLayoutEffect(() => voice.cancel, [voice])
+    React.useLayoutEffect(() => () => { voice.cancel(); voice.clearAction() }, [voice])
     React.useLayoutEffect(() => {
-      if (!available) voice.cancel()
+      if (!available) { voice.cancel(); voice.clearAction() }
     }, [available, voice])
     React.useLayoutEffect(() => {
       if (!expanded || !onActiveChange) return
@@ -199,12 +199,12 @@ export function createVoiceControls(React: VoiceReact, ui: VoicePrimitives, crea
     const { state, messages: m, disabled } = voice
     if (!voice.available || state.phase !== 'idle') return null
     return <>
+      {state.action && <RefinementControls action={state.action} apply={voice.apply} toggle={voice.toggleEdit}
+        review={voice.review} editor={() => voice.editorRef.current} disabled={disabled} messages={m} />}
       <Tooltip label={m.start} side="top" portal>
         <Button ref={voice.triggerRef} type="button" size="sm" style={compact} data-voice-action="start" aria-label={m.start}
           disabled={disabled} onMouseDown={preserveSelection} onClick={voice.start}><Mic size={18} /></Button>
       </Tooltip>
-      {state.action && <RefinementControls action={state.action} apply={voice.apply} toggle={voice.toggleEdit}
-        review={voice.review} editor={() => voice.editorRef.current} disabled={disabled} messages={m} />}
     </>
   }
 

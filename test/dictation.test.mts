@@ -656,3 +656,228 @@ test('cancelling a selected refinement keeps the text and its button ends with t
   assert.deepEqual(voice.getSnapshot(), { phase: 'idle' })
   assert.equal(editor.getDraft(), '前文字后')
 })
+
+test('manual consecutive dictations merge until refined or interrupted by typing or cursor movement', async () => {
+  const { editor, voice, speech, edit } = fixture()
+  const spoken = ['嗯第一段', '然后第二段', '第三段', '第四段', '第五段', '第六段', '第七段']
+  const sent: string[] = []
+  speech.transcribe = async () => success(spoken.shift()!)
+  editor.refinement = {
+    model: 'chosen',
+    async refine(text) {
+      sent.push(text)
+      return { status: 'polished', text: text.replace(/嗯|然后/g, '') }
+    },
+  }
+  let caret = { start: 0, end: 0 }
+  const baseInsert = editor.insertText
+  editor.getRange = () => caret
+  editor.insertText = (text, range) => {
+    const result = baseInsert(text, range)
+    if (result.kind === 'inserted') caret = { start: result.end, end: result.end }
+    return result
+  }
+  edit('', caret)
+  await voice.start(); await voice.stop()
+  await voice.start(); await voice.stop()
+  await voice.start(); await voice.stop()
+  assert.equal(editor.getDraft(), '嗯第一段然后第二段第三段')
+  await voice.apply()
+  assert.deepEqual(sent, ['嗯第一段然后第二段第三段'])
+  assert.equal(editor.getDraft(), '第一段第二段第三段')
+  voice.toggleEdit()
+  assert.equal(editor.getDraft(), '嗯第一段然后第二段第三段')
+  voice.toggleEdit()
+  assert.equal(editor.getDraft(), '第一段第二段第三段')
+  // Once polished, a follow-up manual dictation starts a fresh passage without re-polishing the first.
+  await voice.start(); await voice.stop()
+  await voice.apply()
+  assert.deepEqual(sent, ['嗯第一段然后第二段第三段', '第四段'])
+  // Typing even a single space between two unpolished dictations breaks continuity.
+  await voice.start(); await voice.stop()
+  const typed = editor.getDraft() + ' '
+  caret = { start: typed.length, end: typed.length }
+  edit(typed, caret)
+  await voice.start(); await voice.stop()
+  await voice.apply()
+  assert.deepEqual(sent, ['嗯第一段然后第二段第三段', '第四段', '第六段'])
+  // Moving the cursor away without editing also breaks continuity.
+  await voice.start(); await voice.stop()
+  const beforeMove = editor.getDraft()
+  speech.transcribe = async () => success('插在前面')
+  caret = { start: 0, end: 0 }
+  await voice.start(); await voice.stop()
+  assert.equal(editor.getDraft(), '插在前面' + beforeMove)
+  await voice.apply()
+  assert.deepEqual(sent, ['嗯第一段然后第二段第三段', '第四段', '第六段', '插在前面'])
+})
+
+test('manual consecutive Latin dictations include automatic boundary spaces when merged', async () => {
+  const { editor, voice, speech, edit } = fixture()
+  const spoken = ['um hello', 'uh world']
+  const sent: string[] = []
+  speech.transcribe = async () => success(spoken.shift()!)
+  editor.refinement = {
+    model: 'chosen',
+    async refine(text) {
+      sent.push(text)
+      return { status: 'polished', text: 'Hello world.' }
+    },
+  }
+  let caret = { start: 0, end: 0 }
+  const baseInsert = editor.insertText
+  editor.getRange = () => caret
+  editor.insertText = (text, range) => {
+    const result = baseInsert(text, range)
+    if (result.kind === 'inserted') caret = { start: result.end, end: result.end }
+    return result
+  }
+  edit('tail', caret)
+  await voice.start(); await voice.stop()
+  assert.equal(editor.getDraft(), 'um hello tail')
+  await voice.start(); await voice.stop()
+  assert.equal(editor.getDraft(), 'um hello uh world tail')
+  await voice.apply()
+  assert.deepEqual(sent, ['um hello uh world'])
+  assert.equal(editor.getDraft(), 'Hello world. tail')
+  voice.toggleEdit()
+  assert.equal(editor.getDraft(), 'um hello uh world tail')
+})
+
+test('auto consecutive dictations refine incrementally and stitch diffs while keeping prior toggles', async () => {
+  const { editor, voice, speech, edit } = fixture()
+  const spoken = ['嗯第一段', '不变段', '先别发']
+  const sent: string[] = []
+  speech.transcribe = async () => success(spoken.shift()!)
+  editor.refinement = {
+    model: 'chosen', automatic: true,
+    async refine(text, _signal, trigger) {
+      assert.equal(trigger, 'auto')
+      sent.push(text)
+      if (text === '嗯第一段') return { status: 'polished', text: '第一段', items: [{ before: '嗯', after: '' }], termCount: 1 }
+      if (text === '不变段') return { status: 'unchanged', termCount: 0 }
+      return { status: 'polished', text: '先发', items: [{ before: '别', after: '' }], termCount: 2 }
+    },
+  }
+  let caret = { start: 0, end: 0 }
+  const baseInsert = editor.insertText
+  editor.getRange = () => caret
+  editor.insertText = (text, range) => {
+    const result = baseInsert(text, range)
+    if (result.kind === 'inserted') caret = { start: result.end, end: result.end }
+    return result
+  }
+  edit('', caret)
+  await voice.start(); await voice.stop()
+  assert.equal(editor.getDraft(), '第一段')
+  // Restore the edit in segment 1 before continuing.
+  voice.toggleEdit(0)
+  assert.equal(editor.getDraft(), '嗯第一段')
+  await voice.start(); await voice.stop()
+  assert.equal(editor.getDraft(), '嗯第一段不变段')
+  await voice.start(); await voice.stop()
+  assert.equal(editor.getDraft(), '嗯第一段不变段先发')
+  assert.deepEqual(sent, ['嗯第一段', '不变段', '先别发'])
+  const snap = voice.getSnapshot()
+  assert.ok(snap.phase === 'idle' && snap.action?.kind === 'undo')
+  assert.equal(snap.action.original, '嗯第一段不变段先别发')
+  assert.deepEqual(snap.action.items, [{ before: '嗯', after: '' }, { before: '别', after: '' }])
+  assert.equal(snap.action.termCount, 2)
+  // First segment stayed restored while third segment is refined; whole-passage toggle reverts both.
+  assert.deepEqual(snap.action.diff!.filter(s => s.kind === 'edit').map(s => [s.before, s.restored]), [['嗯', true], ['别', false]])
+  voice.toggleEdit()
+  assert.equal(editor.getDraft(), '嗯第一段不变段先别发')
+  voice.toggleEdit()
+  assert.equal(editor.getDraft(), '第一段不变段先发')
+})
+
+test('cancelling, empty audio or failed transcription keeps the suspended previous passage intact', async () => {
+  const { editor, voice, speech, edit } = fixture()
+  const pending = Promise.withResolvers<RefinementOutcome>()
+  const started = Promise.withResolvers<AbortSignal>()
+  let round = 0
+  speech.transcribe = async () => {
+    round++
+    if (round === 1) return success('嗯第一段')
+    if (round === 2) return success('   ')
+    return { ok: false, error: { code: 'speech/failed', message: 'offline' } }
+  }
+  editor.refinement = {
+    model: 'chosen',
+    refine(_text, signal) {
+      started.resolve(signal)
+      return pending.promise
+    },
+  }
+  let caret = { start: 0, end: 0 }
+  const baseInsert = editor.insertText
+  editor.getRange = () => caret
+  editor.insertText = (text, range) => {
+    const result = baseInsert(text, range)
+    if (result.kind === 'inserted') caret = { start: result.end, end: result.end }
+    return result
+  }
+  edit('', caret)
+  await voice.start(); await voice.stop()
+  const inflight = voice.apply()
+  const signal = await started.promise
+  // Starting a new recording aborts the in-flight manual refine, and cancelling restores the prior refine action.
+  await voice.start()
+  assert.equal(signal.aborted, true)
+  voice.cancel()
+  pending.resolve({ status: 'polished', text: '迟到' })
+  await inflight
+  const afterCancel = voice.getSnapshot()
+  assert.ok(afterCancel.phase === 'idle' && afterCancel.action?.kind === 'refine' && afterCancel.action.original === '嗯第一段')
+  // Empty audio followed by closing notice also preserves the prior passage.
+  await voice.start(); await voice.stop()
+  assert.equal(voice.getSnapshot().phase, 'notice')
+  voice.cancel()
+  const afterEmpty = voice.getSnapshot()
+  assert.ok(afterEmpty.phase === 'idle' && afterEmpty.action?.kind === 'refine')
+  // Failed transcription followed by discarding audio also preserves the prior passage.
+  await voice.start(); await voice.stop()
+  assert.equal(voice.getSnapshot().phase, 'notice')
+  voice.cancel()
+  const afterFail = voice.getSnapshot()
+  assert.ok(afterFail.phase === 'idle' && afterFail.action?.kind === 'refine')
+})
+
+test('createPassageRefinement pending continuation merges on exact match and falls back on conflict', async () => {
+  let draft = '前。后', revision = 1
+  let latest: DictationAction | undefined
+  const sent: string[] = []
+  const controller = createPassageRefinement(() => ({
+    readDraft: () => ({ text: draft, revision }),
+    replace(text, range) {
+      if (range.revision !== revision) return { kind: 'failed' }
+      draft = draft.slice(0, range.start) + text + draft.slice(range.end)
+      return { kind: 'pending', pending: { fragment: text, afterRevision: revision++ } }
+    },
+  }), action => { latest = action })
+  const plan: VoiceRefinement = {
+    model: 'Apple',
+    async refine(text) { sent.push(text); return { status: 'polished', text: text.replace(/嗯/g, '') } },
+  }
+  // Insert segment 1 at offset 2, then suspend and attach continuous segment 2 (even a short 1-char word).
+  controller.attach({ plan, original: '嗯一', showing: 'original' }, { pending: { fragment: '嗯一', afterRevision: 1 } })
+  draft = '前。嗯一后'; revision = 2
+  controller.sync()
+  assert.equal(latest?.original, '嗯一')
+  controller.suspend()
+  controller.attach({ plan, original: '好', showing: 'original' }, { pending: { fragment: '好', afterRevision: 2 } }, false,
+    { start: 4, end: 4, revision: 2 })
+  draft = '前。嗯一好后'; revision = 3
+  controller.sync()
+  assert.equal(latest?.original, '嗯一好')
+  await controller.apply()
+  controller.sync()
+  assert.deepEqual(sent, ['嗯一好'])
+  assert.equal(draft, '前。一好后')
+  // A conflict that inserts somewhere else does not merge with the prior passage.
+  controller.attach({ plan, original: '新段', showing: 'original' }, { pending: { fragment: '新段', afterRevision: 3 } }, false,
+    { start: 4, end: 4, revision: 3 })
+  draft = '冲突新段前。一好后'; revision = 4
+  controller.sync()
+  assert.equal(latest?.original, '新段')
+})

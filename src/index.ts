@@ -6,6 +6,7 @@ export {
   preparePassage,
   reanchorPassage,
   runRefinement,
+  type ContinuationPoint,
   type DictationAction,
   type DictationDifference,
   type DraftSnapshot,

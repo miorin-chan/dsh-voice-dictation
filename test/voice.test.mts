@@ -4,7 +4,7 @@ import test from 'node:test'
 import {
   Recording, VoiceRuntime, connectVoice, encodeAudioBase64, encodeWave, type SpeechRemote, type VoiceContext,
 } from '../dist/index.js'
-import { createRefinementControls, refinementMessages, voiceMessages } from '../dist/react.js'
+import { createRefinementControls, createVoiceControls, refinementMessages, voiceMessages } from '../dist/react.js'
 
 test('encodeWave writes 16 kHz mono PCM16 with a RIFF header and clamped samples', () => {
   for (const samples of [[], [-2.5, -1, -0.25, 0, 0.25, 0.5, 1, 3.2]]) {
@@ -247,4 +247,41 @@ test('RefinementReview mirrors editor geometry, overflow, wrapping and DSH file-
   textarea.node.scrollTop = 42
   textarea.cleanup?.()
   assert.equal(textarea.editor.scrollTop, 42)
+})
+
+test('VoiceTrigger renders refinement controls to the left of the microphone trigger', () => {
+  interface VNode { type: unknown; props: Record<string, unknown>; children: unknown[] }
+  const stubReact = {
+    Fragment: Symbol('Fragment'),
+    useState: (initial?: unknown) => [initial, () => {}],
+    useRef: (initial: unknown) => ({ current: initial }),
+    useEffect() {},
+    useLayoutEffect() {},
+    useCallback: <T,>(fn: T) => fn,
+    useMemo: <T,>(fn: () => T) => fn(),
+    useSyncExternalStore: (_s: unknown, read: () => unknown) => read(),
+    createElement: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]): VNode => ({
+      type, props: props ?? {}, children: children.flat(Infinity),
+    }),
+  }
+  const noop = () => null
+  const { VoiceTrigger } = createVoiceControls(stubReact as never, {
+    Button: 'Button', Tooltip: 'Tooltip', StateDot: noop,
+    IconCheckOutlineRegular: noop, IconRefreshOutlineRegular: noop, IconSparkleRegular: noop,
+    IconCloseOutlineRegular: noop, IconMicrophoneOutlineRegular: noop, IconStopFillRegular: noop,
+  } as never, child => child as never)
+  const tree = VoiceTrigger({
+    voice: {
+      available: true, disabled: false, expanded: false, busy: false,
+      state: { phase: 'idle', action: { kind: 'refine', model: 'Apple', original: '测试', items: [] } },
+      messages: voiceMessages('zh'),
+      triggerRef: { current: null }, rowRef: { current: null }, editorRef: { current: null },
+      start() {}, stop() {}, retry() {}, cancel() {}, keepOriginal() {}, insertPending() {},
+      sync() {}, select() {}, apply() {}, toggleEdit() {}, review() {}, clearAction() {},
+      getSnapshot: () => ({ phase: 'idle' }), subscribe: () => () => {},
+    } as never,
+  }) as unknown as VNode
+  assert.equal(tree.children.length, 2)
+  assert.equal(typeof (tree.children[0] as VNode).type, 'function', 'RefinementControls comes first')
+  assert.equal((tree.children[1] as VNode).type, 'Tooltip', 'microphone trigger stays rightmost')
 })

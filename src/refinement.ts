@@ -1,5 +1,5 @@
 import { locateExact } from '@miorin/draft-match'
-import { diffPassage, isRestored, passageText, restoreAll, toggleEdit, type PassageDiff } from './passage-diff.js'
+import { concatDiff, diffPassage, isRestored, passageText, restoreAll, toggleEdit, type PassageDiff } from './passage-diff.js'
 
 export { isVisibleEdit, passageText, type PassageDiff, type PassageSegment } from './passage-diff.js'
 
@@ -50,6 +50,13 @@ export interface PendingAnchor { readonly fragment: string; readonly afterRevisi
 export interface DraftSnapshot { readonly text: string; readonly revision?: number }
 export interface TextRange { readonly start: number; readonly end: number }
 export interface LocatedRange { readonly start: number; readonly end: number; readonly revision?: number }
+/** Cursor and draft snapshot captured when a follow-up dictation begins. */
+export interface ContinuationPoint {
+  readonly draft?: string
+  readonly start: number
+  readonly end: number
+  readonly revision?: number
+}
 
 export type ReplaceOutcome =
   | { readonly kind: 'applied'; readonly anchor: PassageAnchor }
@@ -86,6 +93,12 @@ export interface PlanRequest {
   readonly scope?: PlanScope
 }
 
+interface MergedPassage {
+  readonly original: string
+  readonly outcome?: RefinementOutcome
+  readonly diff?: PassageDiff
+}
+
 interface PassageEntry {
   plan: VoiceRefinement
   original: string
@@ -95,7 +108,10 @@ interface PassageEntry {
   selected?: boolean
   reviewing: boolean
   anchor?: PassageAnchor
-  pendingAnchor?: PendingAnchor & { readonly expected?: PassageAnchor }
+  pendingAnchor?: PendingAnchor & {
+    readonly expected?: PassageAnchor
+    readonly continuation?: MergedPassage & { readonly expected: PassageAnchor }
+  }
   pending?: AbortController
   scope?: PlanScope
 }
@@ -190,6 +206,93 @@ function trimRange(text: string, { start, end }: TextRange): TextRange | undefin
   return { start: start + selected.length - selected.trimStart().length, end: end - selected.length + selected.trimEnd().length }
 }
 
+function settled(entry: Pick<PassageEntry, 'diff' | 'outcome'>) {
+  return !!entry.diff || entry.outcome?.status === 'unchanged'
+}
+
+function bodyOf(entry: Pick<PassageEntry, 'original' | 'diff' | 'outcome'>, showing?: 'original' | 'refined') {
+  if (entry.diff) return passageText(entry.diff)
+  return showing === 'refined' && entry.outcome?.status === 'polished' ? entry.outcome.text : entry.original
+}
+
+function edgeSpaces(fragment: string, body: string) {
+  const lead = fragment.startsWith(body) ? 0 : fragment.startsWith(` ${body}`) ? 1 : -1
+  if (lead < 0) return
+  return { left: fragment.slice(0, lead), right: fragment.slice(lead + body.length) }
+}
+
+function maxCount(a?: number, b?: number) {
+  return a === undefined ? b : b === undefined ? a : Math.max(a, b)
+}
+
+function canContinue(
+  previous: PassageEntry | undefined,
+  point?: ContinuationPoint,
+): previous is PassageEntry & { readonly anchor: PassageAnchor } {
+  if (!previous || previous.selected || !previous.anchor || !point) return false
+  if (point.start !== previous.anchor.end || point.end !== previous.anchor.end) return false
+  if (point.draft !== undefined && point.draft !== previous.anchor.draft) return false
+  if (point.revision !== undefined && point.revision !== previous.anchor.revision) return false
+  return true
+}
+
+function mergePrepared(previous: PassageEntry, prepared: PreparedPassage, separator: string): MergedPassage | undefined {
+  const nextSettled = prepared.outcome?.status === 'polished' || prepared.outcome?.status === 'unchanged'
+  if (!settled(previous) && !nextSettled) {
+    return { original: previous.original + separator + prepared.original, outcome: prepared.outcome }
+  }
+  if (!prepared.plan.automatic || !settled(previous) || !nextSettled) return
+  const leftDiff: PassageDiff = previous.diff ?? [{ kind: 'same', text: previous.original }]
+  const rightDiff: PassageDiff = prepared.outcome?.status === 'polished'
+    ? diffPassage(prepared.original, prepared.outcome.text, prepared.showing === 'original')
+    : [{ kind: 'same', text: prepared.original }]
+  const termCount = maxCount(
+    previous.outcome && 'termCount' in previous.outcome ? previous.outcome.termCount : undefined,
+    prepared.outcome && 'termCount' in prepared.outcome ? prepared.outcome.termCount : undefined,
+  )
+  const terms = termCount !== undefined ? { termCount } : {}
+  const original = previous.original + separator + prepared.original
+  if (!previous.diff && prepared.outcome?.status === 'unchanged') {
+    return { original, outcome: { status: 'unchanged', ...terms } }
+  }
+  const diff = concatDiff(leftDiff, separator, rightDiff)
+  const items = [
+    ...previous.outcome?.status === 'polished' ? previous.outcome.items ?? [] : [],
+    ...prepared.outcome?.status === 'polished' ? prepared.outcome.items ?? [] : [],
+  ]
+  return { original, diff, outcome: { status: 'polished', text: passageText(restoreAll(diff, false)), items, ...terms } }
+}
+
+function mergeAnchored(previous: PassageEntry & { readonly anchor: PassageAnchor }, prepared: PreparedPassage, anchor: PassageAnchor) {
+  if (anchor.start !== previous.anchor.end) return
+  const left = edgeSpaces(previous.anchor.fragment, bodyOf(previous))
+  const right = edgeSpaces(anchor.fragment, bodyOf(prepared, prepared.showing))
+  const merged = left && right ? mergePrepared(previous, prepared, left.right + right.left) : undefined
+  if (!merged) return
+  return {
+    ...merged,
+    anchor: {
+      draft: anchor.draft, fragment: previous.anchor.fragment + anchor.fragment,
+      start: previous.anchor.start, end: anchor.end, revision: anchor.revision,
+    },
+  }
+}
+
+function mergePending(previous: PassageEntry & { readonly anchor: PassageAnchor }, prepared: PreparedPassage, pending: PendingAnchor) {
+  const merged = mergePrepared(previous, prepared, '')
+  if (!merged) return
+  const { draft, fragment, start, end } = previous.anchor
+  return {
+    ...merged,
+    expected: {
+      draft: draft.slice(0, end) + pending.fragment + draft.slice(end),
+      fragment: fragment + pending.fragment,
+      start,
+      end: end + pending.fragment.length,
+    },
+  }
+}
+
 function toAction({ plan, original, outcome, diff, pending, selected, anchor, reviewing }: PassageEntry): DictationAction {
   const items = outcome?.status === 'polished' ? outcome.items ?? [] : []
   const termCount = outcome && 'termCount' in outcome ? outcome.termCount : undefined
@@ -250,6 +353,24 @@ export function createPassageRefinement(
     publish()
   }
 
+  /** Pause the current passage for a new recording without discarding it until new text lands. */
+  function suspend() {
+    pendingScope?.abort()
+    pendingScope = undefined
+    setOffer(undefined)
+    if (!passage) return
+    if (passage.selected && !passage.outcome) return clear()
+    const changed = !!passage.pending || passage.reviewing
+    if (passage.pending) {
+      passage.pending.abort()
+      passage.pending = undefined
+      if (passage.outcome?.status === 'timeout' || passage.outcome?.status === 'failed') passage.outcome = undefined
+    }
+    passage.reviewing = false
+    if (!sync()) return
+    if (changed) emit()
+  }
+
   function resolve(entry: PassageEntry): LocatedRange | undefined {
     const host = surface()
     if (entry.scope && !entry.scope.current()) return
@@ -261,10 +382,17 @@ export function createPassageRefinement(
     const traced = typed ? traceSwitch(entry, draft) : undefined
     if (entry.pendingAnchor) {
       if (draft.revision === entry.pendingAnchor.afterRevision) return
-      const { expected, fragment } = entry.pendingAnchor
-      const match = expected?.draft === draft.text ? { ...expected, kind: 'unique' as const } : locateExact(draft.text, fragment)
-      if (match.kind !== 'unique') return
-      next = { draft: draft.text, fragment, start: match.start, end: match.end, revision: draft.revision }
+      const { expected, fragment, continuation } = entry.pendingAnchor
+      if (continuation && draft.text === continuation.expected.draft) {
+        entry.original = continuation.original
+        entry.outcome = continuation.outcome
+        entry.diff = continuation.diff
+        next = { ...continuation.expected, revision: draft.revision }
+      } else {
+        const match = expected?.draft === draft.text ? { ...expected, kind: 'unique' as const } : locateExact(draft.text, fragment)
+        if (match.kind !== 'unique') return
+        next = { draft: draft.text, fragment, start: match.start, end: match.end, revision: draft.revision }
+      }
     } else if (traced) {
       next = traced.anchor
     } else if (entry.anchor) {
@@ -290,10 +418,10 @@ export function createPassageRefinement(
         : plan && host.isPlanCurrent && !host.isPlanCurrent(plan))) setOffer(undefined)
     }
     if (!passage) return
-    const { diff, reviewing } = passage
+    const { original, outcome, diff, reviewing } = passage
     const range = resolve(passage)
     if (!range) clear()
-    else if (diff !== passage.diff || reviewing !== passage.reviewing) emit()
+    else if (original !== passage.original || outcome !== passage.outcome || diff !== passage.diff || reviewing !== passage.reviewing) emit()
     return range
   }
 
@@ -407,16 +535,30 @@ export function createPassageRefinement(
     replaceDiff(entry, diffPassage(entry.original, outcome.text), outcome)
   }
 
-  function attach(prepared: PreparedPassage, target: { anchor: PassageAnchor } | { pending: PendingAnchor }, selected = false) {
+  function attach(
+    prepared: PreparedPassage,
+    target: { anchor: PassageAnchor } | { pending: PendingAnchor },
+    selected = false,
+    continueAt?: ContinuationPoint,
+  ) {
+    const previous = !selected && canContinue(passage, continueAt) ? passage : undefined
     pendingScope?.abort()
     pendingScope = undefined
     passage?.pending?.abort()
     passage?.scope?.abort()
-    const { plan, original, outcome, showing, scope } = prepared
+    const { plan, showing, scope } = prepared
+    const mergedAnchor = 'anchor' in target && previous ? mergeAnchored(previous, prepared, target.anchor) : undefined
+    const continuation = 'pending' in target && previous ? mergePending(previous, prepared, target.pending) : undefined
+    const diff = mergedAnchor ? mergedAnchor.diff
+      : prepared.outcome?.status === 'polished' ? diffPassage(prepared.original, prepared.outcome.text, showing === 'original') : undefined
     passage = {
-      plan, original, outcome, scope, selected, reviewing: false,
-      ...(outcome?.status === 'polished' ? { diff: diffPassage(original, outcome.text, showing === 'original') } : {}),
-      ...('anchor' in target ? { anchor: target.anchor } : { pendingAnchor: target.pending }),
+      plan, scope, selected, reviewing: false,
+      original: mergedAnchor ? mergedAnchor.original : prepared.original,
+      outcome: mergedAnchor ? mergedAnchor.outcome : prepared.outcome,
+      ...(diff ? { diff } : {}),
+      ...'anchor' in target
+        ? { anchor: mergedAnchor ? mergedAnchor.anchor : target.anchor }
+        : { pendingAnchor: continuation ? { ...target.pending, continuation } : target.pending },
     }
     if ('anchor' in target && !sync()) return
     if (passage) emit()
@@ -428,7 +570,9 @@ export function createPassageRefinement(
     anchor: PassageAnchor,
     planPromise: Promise<VoiceRefinement | undefined>,
     scope: PlanScope,
+    continueAt?: ContinuationPoint,
   ) {
+    const previous = canContinue(passage, continueAt) ? passage : undefined
     clear()
     pendingScope = scope
     publish()
@@ -437,11 +581,22 @@ export function createPassageRefinement(
     if (scope.signal.aborted || pendingScope !== scope) return
     pendingScope = undefined
     if (!plan || !scope.current()) return scope.abort()
-    attach({ plan, original, showing: 'original', scope }, { anchor })
-    if (passage?.plan === plan && plan.automatic) void apply('auto')
+    if (!plan.automatic && previous) passage = previous
+    attach({ plan, original, showing: 'original', scope }, { anchor }, false, continueAt)
+    if (passage?.plan !== plan || !plan.automatic) return
+    const entry = passage
+    await apply('auto')
+    if (passage !== entry || !previous || !settled(previous) || !passage.anchor) return
+    if (passage.anchor.draft.slice(0, previous.anchor.end) !== previous.anchor.draft.slice(0, previous.anchor.end)) return
+    const merged = mergeAnchored(previous, {
+      plan, original, outcome: passage.outcome, showing: passage.diff ? 'refined' : 'original', scope,
+    }, passage.anchor)
+    if (!merged) return
+    Object.assign(passage, merged)
+    emit()
   }
 
-  return { clear, sync, select, toggle, review, apply: () => apply('manual'), attach, acceptLatePlan, read }
+  return { clear, suspend, sync, select, toggle, review, apply: () => apply('manual'), attach, acceptLatePlan, read }
 }
 
 export type PassageRefinement = ReturnType<typeof createPassageRefinement>

@@ -1,7 +1,7 @@
 import { encodeAudioBase64, RecordingError, type RecordingFailure, type VoiceRecordingHandle } from './capture.js'
 import { insertTranscript, type DraftRange, type InsertResult } from './insert-draft.js'
 import {
-  createPassageRefinement, preparePassage, type DictationAction, type PassageAnchor,
+  createPassageRefinement, preparePassage, type ContinuationPoint, type DictationAction, type PassageAnchor,
   type PlanScope, type PreparedPassage, type RefinementSurface, type VoiceRefinement,
 } from './refinement.js'
 import type { VoiceRuntime, VoiceRefinementPlan } from './runtime.js'
@@ -111,16 +111,29 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
     if (!destination) return true
     const { sessionId, workspaceId } = editor()
     if (sessionId === destination.sessionId && workspaceId === destination.workspaceId) return true
-    cancel()
+    reset()
     return false
+  }
+
+  function reset() {
+    destination = undefined
+    clearReview()
+    release()
+    history.clear()
+    if (state.phase !== 'idle' || state.action) publish({ phase: 'idle' })
   }
 
   function cancel() {
     destination = undefined
     clearReview()
     release()
-    history.clear()
-    if (state.phase !== 'idle' || state.action) publish({ phase: 'idle' })
+    if (state.phase === 'idle') return
+    const before = state
+    history.sync()
+    if (state === before) {
+      const action = history.read()
+      publish(action ? { phase: 'idle', action } : { phase: 'idle' })
+    }
   }
 
   function keepOriginal() {
@@ -171,12 +184,12 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
   async function start() {
     if (current || state.phase === 'review' || editor().disabled || !runtime.getSnapshot().available) return
     clearReview()
-    history.clear()
+    history.suspend()
     const { sessionId, workspaceId } = editor()
     destination = { sessionId, workspaceId }
     const run: Capture = {
       abort: new AbortController(), draft: editor().getDraft(), range: editor().getRange(),
-      unsubscribe: runtime.subscribe(() => { if (!runtime.getSnapshot().available) cancel() }),
+      unsubscribe: runtime.subscribe(() => { if (!runtime.getSnapshot().available) reset() }),
     }
     current = run
     publish({ phase: 'requesting' })
@@ -301,7 +314,7 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
       latePlan?.scope.abort()
       return review(deliveryText, prepared)
     }
-    insert(deliveryText, run.range, prepared, latePlan)
+    insert(deliveryText, run.range, prepared, latePlan, { draft: run.draft, start: run.range.start, end: run.range.end })
   }
 
   async function retry() {
@@ -321,7 +334,7 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
     if (state.phase !== 'review' || state.text !== text) publish({ phase: 'review', text })
   }
 
-  function insert(text: string, range: DraftRange, prepared?: PreparedPassage, latePlan?: PendingPlan) {
+  function insert(text: string, range: DraftRange, prepared?: PreparedPassage, latePlan?: PendingPlan, continueAt?: ContinuationPoint) {
     const result = editor().insertText(text, range)
     if (result.kind !== 'inserted') {
       latePlan?.scope.abort()
@@ -329,10 +342,11 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
     }
     reviewPrepared = undefined
     if (prepared) {
-      history.attach(prepared, { anchor: toAnchor(result) })
+      history.attach(prepared, { anchor: toAnchor(result) }, false, continueAt)
     } else if (latePlan) {
-      void history.acceptLatePlan(text, toAnchor(result), latePlan.promise, latePlan.scope)
+      void history.acceptLatePlan(text, toAnchor(result), latePlan.promise, latePlan.scope, continueAt)
     } else {
+      history.clear()
       publish({ phase: 'idle' })
     }
   }

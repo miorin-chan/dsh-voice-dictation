@@ -99,6 +99,14 @@ function append(result: PassageSegment[], next: PassageSegment): PassageSegment[
   return result
 }
 
+function mergeSame(result: PassageSegment[], item: PassageSegment): PassageSegment[] {
+  if (item.kind === 'same' && !item.text) return result
+  const last = result.at(-1)
+  if (item.kind === 'same' && last?.kind === 'same') result[result.length - 1] = same(last.text + item.text)
+  else result.push(item)
+  return result
+}
+
 /** Compare whole words so an edit reads as a word, not as scattered letters. */
 export function diffPassage(original: string, refined: string, restored = false): PassageDiff {
   const a = words(original), b = words(refined)
@@ -118,12 +126,12 @@ export function diffPassage(original: string, refined: string, restored = false)
   raw.push(same(a.slice(a.length - tail).join('')))
   return raw.reduce(append, [])
     .flatMap(item => item.kind === 'edit' ? narrow(item) : [item])
-    .reduce<PassageSegment[]>((result, item) => {
-      const last = result.at(-1)
-      if (item.kind === 'same' && last?.kind === 'same') result[result.length - 1] = same(last.text + item.text)
-      else result.push(item)
-      return result
-    }, [])
+    .reduce<PassageSegment[]>(mergeSame, [])
+}
+
+/** Join two diffs with an unchanged separator while preserving each edit's restored state. */
+export function concatDiff(left: PassageDiff, separator: string, right: PassageDiff): PassageDiff {
+  return [...left, ...separator ? [same(separator)] : [], ...right].reduce(mergeSame, [])
 }
 
 /** The wording of one segment that is in the draft. */

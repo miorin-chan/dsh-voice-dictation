@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { isVisibleEdit, passageText } from '../dist/index.js'
-import { diffPassage, isRestored, restoreAll, toggleEdit, type PassageDiff } from '../dist/passage-diff.js'
+import { concatDiff, diffPassage, isRestored, restoreAll, toggleEdit, type PassageDiff } from '../dist/passage-diff.js'
 
 const edits = (diff: PassageDiff) => diff.flatMap(item => item.kind === 'edit' ? [[item.before, item.after]] : [])
 
@@ -55,4 +55,20 @@ test('blank-only edits stay unmarked and a very large rewrite becomes a single e
   const before = Array.from({ length: 2100 }, (_, i) => `a${i}`).join(' ')
   const after = Array.from({ length: 2100 }, (_, i) => `b${i}`).join(' ')
   assert.deepEqual(edits(diffPassage(before, after)), [[before, after]])
+})
+
+test('concatDiff joins adjacent same segments while preserving each edit restored flag', () => {
+  const first = toggleEdit(diffPassage('先别提交', '先提交'), 1)!
+  const second = diffPassage('嗯，谢谢', '谢谢')
+  const joined = concatDiff(first, '', second)
+  assert.equal(passageText(joined), '先别提交谢谢')
+  assert.equal(passageText(restoreAll(joined, true)), '先别提交嗯，谢谢')
+  assert.equal(passageText(restoreAll(joined, false)), '先提交谢谢')
+  assert.deepEqual(joined.filter(item => item.kind === 'edit').map(item => item.restored), [true, false])
+  // Adjacent `same` segments and separator collapse into a single `same` segment.
+  const latin = concatDiff(diffPassage('hello', 'Hello'), ' ', diffPassage('world', 'world'))
+  assert.deepEqual(latin, [
+    { kind: 'edit', before: 'hello', after: 'Hello', restored: false },
+    { kind: 'same', text: ' world' },
+  ])
 })
