@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import {
   createPassageRefinement, createVoiceDictation, createVoiceRuntime, insertTranscript, passageText, RecordingError,
   type DictationAction, type DictationEditor, type RefinementOutcome, type SpeechRemote, type SpeechRequest,
-  type SpeechTranscript, type VoiceRefinement,
+  type SpeechTranscript, type VoiceDictation, type VoiceRefinement,
 } from '../dist/index.js'
 
 const original = '先别提交，等我确认'
@@ -12,6 +12,11 @@ const edited = (restored: boolean) => [
   { kind: 'same', text: '先' }, { kind: 'edit', before: '别', after: '', restored }, { kind: 'same', text: '提交，等我确认' },
 ]
 const success = (text = original) => ({ ok: true as const, value: { text, audioSeconds: 1, inferenceSeconds: 0.1 } })
+
+const review = (voice: VoiceDictation) => {
+  const state = voice.getSnapshot()
+  return state.phase === 'idle' ? state.action?.review : undefined
+}
 
 function fixture() {
   let draft = '前X后', range = { start: 1, end: 2 }
@@ -240,19 +245,22 @@ test('text-only refinement preserves the original on failure, toggles locally ac
   await voice.apply()
   assert.deepEqual(voice.getSnapshot(), {
     phase: 'idle',
-    action: { kind: 'undo', model: 'chosen', original, items, diff: edited(false), termsEnabled: true, termCount: 1 },
+    action: { kind: 'undo', model: 'chosen', original, items, diff: edited(false), termsEnabled: true, termCount: 1,
+      review: { head: '前', tail: '后' } },
   })
+  // Typing around the passage ends the review and keeps the comparison available.
   edit('补充。' + editor.getDraft())
-  await voice.apply()
+  assert.equal(review(voice), undefined)
+  voice.toggleEdit()
   assert.equal(editor.getDraft(), `补充。前${original}后`)
   assert.deepEqual(voice.getSnapshot(), {
     phase: 'idle',
     action: { kind: 'redo', model: 'chosen', original, items, diff: edited(true), termsEnabled: true, termCount: 1 },
   })
-  await voice.apply()
+  voice.toggleEdit()
   assert.equal(editor.getDraft(), '补充。前先提交，等我确认后')
   edit(editor.getDraft().repeat(2))
-  await voice.apply()
+  voice.toggleEdit()
   assert.equal(editor.getDraft(), '补充。前先提交，等我确认后'.repeat(2))
   assert.deepEqual(sent, [original, original])
 })
@@ -345,9 +353,9 @@ test('one plan handles automatic timeout, manual retry and local history for the
   assert.equal(editor.getDraft(), '前改写后的听写后')
   edit('追加。' + editor.getDraft())
   edit(editor.getDraft() + '。再追加')
-  await voice.apply()
+  voice.toggleEdit()
   assert.equal(editor.getDraft(), `追加。前${transcript}后。再追加`)
-  await voice.apply()
+  voice.toggleEdit()
   assert.deepEqual(calls, ['s/w', `auto/${transcript}`, `manual/${transcript}`])
   voice.clearAction()
   assert.equal(signals[0].aborted, true)
@@ -470,11 +478,16 @@ test('createPassageRefinement supports revision-gated pending anchors for short 
   )
   controller.sync()
   assert.equal(latest?.kind, 'undo')
-  await controller.apply()
+  // An automatic refinement waits to be compared.
+  assert.equal(latest?.review, undefined)
+  controller.review(true)
+  assert.deepEqual(latest?.review, { head: '开头。', tail: '末尾。' })
+  controller.toggle()
   controller.sync()
   assert.equal(draft, '开头。好末尾。')
   assert.equal(latest?.kind, 'redo')
-  await controller.apply()
+  assert.deepEqual(latest?.review, { head: '开头。', tail: '末尾。' })
+  controller.toggle()
   controller.sync()
   assert.equal(draft, '开头。好。末尾。')
   assert.equal(latest?.kind, 'undo')
@@ -513,12 +526,15 @@ test('one edit switches back and forth in place while the rest of the refinement
   voice.toggleEdit(edits[1].index)
   assert.equal(editor.getDraft(), '补充。前把绘画移到侧边栏，然后提交后')
   assert.equal(action().kind, 'redo')
-  voice.toggleEdit(edits[1].index)
-  // Undo keeps the choices, so redo returns to the same mix.
+  // Without an index every edit goes the same way. Refining again needs a new passage.
+  voice.toggleEdit()
+  assert.equal(editor.getDraft(), '补充。前把会话移到侧边栏，再提交后')
   await voice.apply()
+  assert.equal(editor.getDraft(), '补充。前把会话移到侧边栏，再提交后')
+  voice.toggleEdit(edits[0].index)
+  voice.toggleEdit()
   assert.equal(editor.getDraft(), '补充。前把绘画移到侧边栏，然后提交后')
-  await voice.apply()
-  assert.equal(editor.getDraft(), '补充。前把绘画移到侧边栏，再提交后')
+  voice.toggleEdit(edits[1].index)
   assert.equal(calls, 1)
   editor.disabled = true
   voice.toggleEdit(edits[0].index)
@@ -529,7 +545,7 @@ test('one edit switches back and forth in place while the rest of the refinement
   assert.equal(editor.getDraft(), '补充。前手动改写了这一段')
 })
 
-test('marks follow the editor through its own undo and redo, but not through a rewrite', async () => {
+test('a review follows the editor through its own undo and redo, but not through a rewrite', async () => {
   for (const rewrite of ['说明：嗯把这段话移走后', '前言：嗯把这段绘画移走后']) {
     let draft = '说明：嗯把这段绘画移走后', revision = 1, calls = 0
     let latest: DictationAction | undefined
@@ -541,7 +557,7 @@ test('marks follow the editor through its own undo and redo, but not through a r
       },
     }), action => { latest = action })
     const change = (text: string) => { draft = text; revision++; controller.sync() }
-    const shown = () => latest?.diff && [latest.kind, passageText(latest.diff)]
+    const shown = () => latest?.diff && [latest.kind, passageText(latest.diff), latest.review?.head]
     controller.attach({
       plan: { model: 'm', refine: async () => { calls++; return { status: 'polished', text: '把这段会话移走' } } },
       original: '嗯把这段绘画移走', showing: 'original',
@@ -556,22 +572,25 @@ test('marks follow the editor through its own undo and redo, but not through a r
     const mixed = draft
     assert.equal(mixed, '说明：嗯把这段会话移走后')
     change(refined)
-    assert.deepEqual(shown(), ['undo', '把这段会话移走'])
+    assert.deepEqual(shown(), ['undo', '把这段会话移走', '说明：'])
     change(mixed)
-    assert.deepEqual(shown(), ['undo', '嗯把这段会话移走'])
-    assert.equal(controller.locate()?.start, 3)
+    assert.deepEqual(shown(), ['undo', '嗯把这段会话移走', '说明：'])
     change(refined)
     // Undoing the refinement itself leaves the original with a way back.
     change('说明：嗯把这段绘画移走后')
-    assert.deepEqual(shown(), ['redo', '嗯把这段绘画移走'])
-    await controller.apply()
+    assert.deepEqual(shown(), ['redo', '嗯把这段绘画移走', '说明：'])
+    controller.toggle()
     controller.sync()
     assert.equal(draft, refined)
-    assert.deepEqual(shown(), ['undo', '把这段会话移走'])
+    assert.deepEqual(shown(), ['undo', '把这段会话移走', '说明：'])
+    controller.review(false)
+    assert.deepEqual(shown(), ['undo', '把这段会话移走', undefined])
+    controller.review(true)
     // Neither unseen wording nor an earlier mix in changed surroundings is an undo.
     change(rewrite)
     assert.equal(latest, undefined)
-    assert.equal(controller.locate(), undefined)
+    controller.review(true)
+    assert.equal(latest, undefined)
     assert.equal(calls, 1)
   }
 })
@@ -616,12 +635,14 @@ test('selected text can be refined without a dictation, sending only the trimmed
   assert.deepEqual(calls, ['plan/', 'plan/', 'manual/嗯先看日志'])
   assert.equal(editor.getDraft(), '先看日志 \n别的。嗯先看日志')
   assert.equal(action()?.kind, 'undo')
-  await voice.apply()
+  voice.toggleEdit()
   assert.equal(editor.getDraft(), draft)
-  // Another selection takes the button. Dropping it brings the previous edit back.
+  // Another selection takes the button after the review. Dropping it brings the previous edit back.
   edit(draft, { start: 8, end: 11 })
   voice.select()
   await settle()
+  assert.equal(action()?.kind, 'redo')
+  voice.review(false)
   assert.equal(action()?.kind, 'selection')
   edit(draft, { start: 8, end: 8 })
   voice.select()

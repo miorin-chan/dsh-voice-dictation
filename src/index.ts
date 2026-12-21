@@ -2,7 +2,6 @@ export { createVoiceDictation, type DictationEditor, type VoiceDictation, type V
 export {
   createPassageRefinement,
   isVisibleEdit,
-  passageMarks,
   passageText,
   preparePassage,
   reanchorPassage,
@@ -13,7 +12,6 @@ export {
   type LocatedRange,
   type PassageAnchor,
   type PassageDiff,
-  type PassageMark,
   type PassageRefinement,
   type PassageSegment,
   type PendingAnchor,

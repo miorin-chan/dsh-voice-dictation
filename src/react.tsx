@@ -4,19 +4,13 @@ import { createVoiceRuntime, type VoiceRuntime } from './runtime.js'
 import { voiceMessages, type VoiceMessages } from './messages.js'
 import {
   createRefinementControls, refinementMessages,
-  type RefinementButtonStyle, type RefinementMessages, type RefinementPrimitives, type RefinementReact,
+  type RefinementButtonStyle, type RefinementMessages, type RefinementPortal, type RefinementPrimitives, type RefinementReact,
 } from './refinement-react.js'
 
-export { createRefinementControls, refinementMessages, voiceMessages, type RefinementMessages, type RefinementPrimitives, type RefinementReact, type VoiceMessages }
+export { createRefinementControls, refinementMessages, voiceMessages, type RefinementMessages, type RefinementPortal, type RefinementPrimitives, type RefinementReact, type VoiceMessages }
 
 type Icon = ComponentType<{ size: number }>
-// Linked plugins can resolve a separate copy of the React declarations. Limit the
-// boundary to the hooks and props used here, avoiding nominal ref cleanup symbols.
-type Effect = (setup: () => void | (() => void), deps?: readonly unknown[]) => void
-export interface VoiceReact extends RefinementReact, Pick<typeof import('react'), 'useCallback' | 'useMemo' | 'useRef' | 'useSyncExternalStore'> {
-  useEffect: Effect
-  useLayoutEffect: Effect
-}
+export interface VoiceReact extends RefinementReact, Pick<typeof import('react'), 'useCallback' | 'useMemo' | 'useSyncExternalStore'> {}
 export interface VoicePrimitives extends RefinementPrimitives {
   IconCloseOutlineRegular: Icon
   IconMicrophoneOutlineRegular: Icon
@@ -58,8 +52,8 @@ const round: RefinementButtonStyle = { flex: 'none', width: 32, height: 32, padd
 const secondary = { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' }
 const preserveSelection = (event: { preventDefault(): void }) => event.preventDefault()
 
-/** Bind once at module scope. Both React and UI primitives come from the consuming DSH Client. */
-export function createVoiceControls(React: VoiceReact, ui: VoicePrimitives) {
+/** Bind once at module scope. React, its portal and the UI primitives come from the consuming DSH Client. */
+export function createVoiceControls(React: VoiceReact, ui: VoicePrimitives, createPortal: RefinementPortal) {
   const {
     Button, Tooltip, StateDot,
     IconCloseOutlineRegular: Close,
@@ -67,7 +61,7 @@ export function createVoiceControls(React: VoiceReact, ui: VoicePrimitives) {
     IconStopFillRegular: Stop,
     IconRefreshOutlineRegular: Retry,
   } = ui
-  const { RefinementActivityRow, RefinementControls } = createRefinementControls(React, ui)
+  const { RefinementActivityRow, RefinementControls } = createRefinementControls(React, ui, createPortal)
 
   function useVoiceDictation(options: VoiceOptions): VoiceView {
     const { runtime = unavailable, scopeKey, onActiveChange } = options
@@ -216,7 +210,7 @@ export function createVoiceControls(React: VoiceReact, ui: VoicePrimitives) {
           disabled={disabled} onMouseDown={preserveSelection} onClick={voice.start}><Mic size={18} /></Button>
       </Tooltip>
       {state.action && <RefinementControls action={state.action} apply={voice.apply} toggle={voice.toggleEdit}
-        disabled={disabled} messages={m} />}
+        review={voice.review} editor={() => voice.editorRef.current} disabled={disabled} messages={m} />}
     </>
   }
 

@@ -28,11 +28,12 @@ Bind controls once at module scope and pass the current UI language as `locale`.
 
 ```tsx
 import * as React from 'react'
+import { createPortal } from 'react-dom'
 import * as UI from '@deepseek-ai/dsh-client-ui-primitives'
 import { insertTranscript } from '@miorin/dsh-voice-dictation'
 import { createVoiceControls } from '@miorin/dsh-voice-dictation/react'
 
-const { useVoiceDictation, VoiceControls, VoiceTrigger, VoiceActivity } = createVoiceControls(React, UI)
+const { useVoiceDictation, VoiceControls, VoiceTrigger, VoiceActivity } = createVoiceControls(React, UI, createPortal)
 ```
 
 ## ACP example
@@ -117,10 +118,12 @@ The plugin handles consent, model, revision, term references and timeouts.
 `refine(text, signal, trigger)` receives `auto` once or `manual` on demand
 and returns a structured `RefinementOutcome` (`polished`, `unchanged`, `timeout`,
 `failed`, `stale`, or `cancelled`) with optional `items` and `termCount`.
-Timeout and failure are shown distinctly and can be retried manually; `unchanged`
-and `stale` open the detail modal; undo and redo use local history.
-The modal shows both versions as one marked passage.
-Click a change to switch only those words. Selecting text in the field also offers refinement.
+Timeout and failure are shown distinctly and can be retried manually,
+while `unchanged` and `stale` only report the outcome.
+A manual refinement opens a comparison over the text field itself, with every change marked.
+Click a change to switch only those words, or switch the whole passage from the toolbar.
+The field always holds the text shown, keeps focus and returns on typing, Escape or the check button.
+It needs a positioned ancestor. Selecting text in the field also offers refinement.
 The selection is sent only on click.
 For custom integrations, a direct `refinement` takes precedence over the reader.
 The build inlines Draft Match for local positioning, and exports `@miorin/dsh-voice-dictation/refinement`
@@ -138,7 +141,8 @@ Call `sync()` on draft, selection and settings changes, `apply()` to activate th
 and `cancel()` on teardown.
 Call `select()` when the selection changes to offer refinement for the selected text.
 `action.diff` holds the word-level edits.
-Place them with `passageMarks(diff)` and switch one with `toggleEdit(index)`.
+Switch one with `toggleEdit(index)` or the whole passage with `toggleEdit()`.
+`review(true)` starts a comparison and adds the text around the passage as `action.review`.
 Browser visibility and keyboard handling belong to the React entry.
 
 Run `npm run check` in this repository to build, type-check, test and compare compiled artifacts.

@@ -4,10 +4,12 @@ All notable changes to `@miorin/dsh-voice-dictation` will be documented in this 
 
 ## Unreleased
 
-- Show a refinement as one passage with word-level marks, and switch single edits between both wordings.
-  Marks follow the editor's own undo and redo.
+- Compare a refinement over the text field itself, with word-level marks, and switch single edits or the whole passage.
+  The comparison follows the editor's own undo and redo, and replaces the details window.
 - Offer refinement for text selected in the editor, without a dictation.
-- **Breaking:** `DictationAction.versions` is replaced by `diff`, and `RefinementControls` requires `toggle`.
+- **Breaking:** `DictationAction.versions` is replaced by `diff`.
+  `createVoiceControls` and `createRefinementControls` take `createPortal` as their third argument,
+  and `RefinementControls` requires `toggle`, `review` and `editor`.
 
 ## 0.1.0 — 2026-12-10
 

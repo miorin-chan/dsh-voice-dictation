@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { passageMarks, passageText } from '../dist/index.js'
+import { isVisibleEdit, passageText } from '../dist/index.js'
 import { diffPassage, isRestored, restoreAll, toggleEdit, type PassageDiff } from '../dist/passage-diff.js'
 
 const edits = (diff: PassageDiff) => diff.flatMap(item => item.kind === 'edit' ? [[item.before, item.after]] : [])
@@ -34,32 +34,23 @@ test('segments always rebuild both versions exactly, including blanks and surrog
     assert.ok(isRestored(original))
     assert.deepEqual(diffPassage(before, after, true), original)
     diff.forEach((item, i) => assert.ok(item.kind === 'edit' ? item.before !== item.after : item.text && diff[i + 1]?.kind !== 'same'))
-    for (const version of [diff, original]) {
-      const shown = passageText(version)
-      for (const mark of passageMarks(version)) {
-        assert.ok(mark.start < mark.end && mark.end <= shown.length)
-        if (!mark.beside) assert.equal(shown.slice(mark.start, mark.end), mark.restored ? mark.before : mark.after)
-      }
-    }
   }
 })
 
-test('a removal is marked on the neighbouring word and moves onto the wording once restored', () => {
+test('switching one edit changes only its own wording', () => {
   const diff = diffPassage('先别提交，等我确认嗯', '先提交，等我确认')
-  const text = passageText(diff)
-  const [first, last] = passageMarks(diff)
-  assert.deepEqual([text.slice(first.start, first.end), first.beside], ['提交', true])
-  assert.deepEqual([text.slice(last.start, last.end), last.beside], ['确认', true])
-  const restored = toggleEdit(diff, first.index)!
-  const [mark] = passageMarks(restored)
-  assert.deepEqual([passageText(restored).slice(mark.start, mark.end), mark.beside, mark.restored], ['别', false, true])
+  const [first, last] = diff.flatMap((item, index) => item.kind === 'edit' ? [index] : [])
+  const restored = toggleEdit(diff, first)!
+  assert.equal(passageText(restored), '先别提交，等我确认')
   assert.equal(isRestored(restored), false)
+  assert.ok(isRestored(toggleEdit(restored, last)!))
+  assert.deepEqual(toggleEdit(restored, first), diff)
   assert.equal(toggleEdit(diff, 0), undefined)
 })
 
 test('blank-only edits stay unmarked and a very large rewrite becomes a single edit', () => {
   const blank = diffPassage('  原话\n', '原话')
-  assert.deepEqual(passageMarks(blank), [])
+  assert.ok(!blank.some(isVisibleEdit))
   assert.equal(isRestored(blank), false)
   const before = Array.from({ length: 2100 }, (_, i) => `a${i}`).join(' ')
   const after = Array.from({ length: 2100 }, (_, i) => `b${i}`).join(' ')

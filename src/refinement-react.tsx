@@ -1,6 +1,6 @@
-import type { ButtonHTMLAttributes, ComponentType, CSSProperties, KeyboardEvent, ReactElement, RefObject } from 'react'
+import type { ButtonHTMLAttributes, ComponentType, CSSProperties, KeyboardEvent as KeyEvent, ReactElement, RefObject } from 'react'
 import type { DictationAction } from './refinement.js'
-import { isVisibleEdit, type PassageDiff } from './passage-diff.js'
+import { isVisibleEdit, shownText, type PassageDiff } from './passage-diff.js'
 import { refinementMessages, type RefinementMessages } from './refinement-messages.js'
 
 export { refinementMessages, type RefinementMessages }
@@ -16,7 +16,12 @@ export interface RefinementButtonStyle {
   readonly background?: string
 }
 
-export interface RefinementReact extends Pick<typeof import('react'), 'useState'> {
+// Linked plugins can resolve a separate copy of the React declarations. Limit the
+// boundary to the hooks and props used here, avoiding nominal ref cleanup symbols.
+type Effect = (setup: () => void | (() => void), deps?: readonly unknown[]) => void
+export interface RefinementReact extends Pick<typeof import('react'), 'useState' | 'useRef'> {
+  useEffect: Effect
+  useLayoutEffect: Effect
   createElement(tag: string): ReactElement
   Fragment: unknown
 }
@@ -37,12 +42,30 @@ export interface RefinementPrimitives {
     maxWidth?: number
   }>
   StateDot: ComponentType<{ state: 'ongoing'; size?: number }>
-  Modal: ComponentType<{ open: boolean; onClose(): void; title: string; closeLabel: string; children: ReactElement }>
-  IconCompareSplitOutlineRegular: Icon
+  IconCheckOutlineRegular: Icon
   IconRefreshOutlineRegular: Icon
   IconSparkleRegular: Icon
 }
 
+/** `createPortal` of the consumer's `react-dom`. */
+export type RefinementPortal = (children: ReactElement<{}>, container: Element) => ReactElement<unknown>
+
+/** Every inline object of the draft, such as a reference chip. */
+const ATOM = '\ufffc'
+const typography = ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing', 'padding', 'color', 'minHeight', 'maxHeight'] as const
+const cover: CSSProperties = {
+  position: 'absolute', zIndex: 1, boxSizing: 'border-box', overflowY: 'auto', whiteSpace: 'pre-wrap',
+  wordBreak: 'break-word', overflowWrap: 'anywhere', cursor: 'default', userSelect: 'none',
+}
+const chip: CSSProperties = { borderRadius: 4, padding: '0 4px', background: 'var(--dsw-alias-interactive-bg-hover)' }
+const bubble: CSSProperties = {
+  position: 'fixed', inset: 'auto', margin: 0, border: 0, borderRadius: 8, padding: '4px 8px', maxWidth: 240,
+  fontSize: 13, lineHeight: '20px', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', pointerEvents: 'none',
+  background: 'var(--dsw-alias-bg-layer-2)', boxShadow: 'var(--dsw-elevation-prominent)',
+}
+const dot: CSSProperties = {
+  position: 'absolute', top: -2, right: -3, width: 6, height: 6, borderRadius: '50%', background: 'var(--dsw-alias-state-warn-primary)',
+}
 const compact: RefinementButtonStyle = { flex: 'none', width: 28, padding: 0 }
 const flexNone: RefinementButtonStyle = { flex: 'none' }
 const secondary = { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' }
@@ -55,21 +78,38 @@ const added: CSSProperties = {
 }
 const kept: CSSProperties = { textDecoration: 'underline dashed var(--dsw-alias-label-tertiary)', textUnderlineOffset: 3 }
 const preserveSelection = (event: { preventDefault(): void }) => event.preventDefault()
+/** Give the covered editor the keyboard. A blurred rich editor would otherwise start typing at the top. */
+const takeKeys = (editor: HTMLElement) => {
+  if (editor.contains(editor.ownerDocument.activeElement)) return
+  editor.focus({ preventScroll: true })
+  if (!editor.isContentEditable) return
+  const selection = editor.ownerDocument.getSelection()
+  selection?.selectAllChildren(editor)
+  selection?.collapseToEnd()
+}
+/** The top layer escapes the editor's own scroll box. */
+const raise = (node: HTMLElement | null) => { node?.showPopover?.() }
 
 /** Bind once at module scope. Shared across native composer and custom editors. */
-export function createRefinementControls(React: RefinementReact, ui: RefinementPrimitives) {
+export function createRefinementControls(React: RefinementReact, ui: RefinementPrimitives, createPortal: RefinementPortal) {
   const {
-    Button, Tooltip, StateDot, Modal,
-    IconCompareSplitOutlineRegular: Compare,
+    Button, Tooltip, StateDot,
+    IconCheckOutlineRegular: Check,
     IconRefreshOutlineRegular: Retry,
     IconSparkleRegular: Refine,
   } = ui
 
-  function HistoryIcon({ redo, warn }: { redo: boolean; warn: boolean }) {
-    return <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none">
-      <path d="M7.5 3 3 7.5 7.5 12 M3 7.5h9a5 5 0 0 1 0 10H8" stroke="currentColor" strokeWidth="1.45"
-        strokeLinecap="round" strokeLinejoin="round" transform={redo ? 'translate(20 0) scale(-1 1)' : undefined} />
-      {warn && <circle cx="16" cy="3.25" r="3" fill="var(--dsw-alias-state-warn-primary)" />}
+  function History({ redo }: { redo: boolean }) {
+    return <svg aria-hidden="true" width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor">
+      <path d="M5.75 2.5 2.5 5.75 5.75 9M2.5 5.75h7.25a3.75 3.75 0 0 1 0 7.5H6" transform={redo ? 'translate(16 0) scale(-1 1)' : undefined} />
+    </svg>
+  }
+
+  /** The usual sign for a set of changes: one added, one removed. */
+  function Compare() {
+    return <svg aria-hidden="true" width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor">
+      <rect x="2" y="2" width="12" height="12" rx="3" />
+      <path d="M8 4.5v4M6 6.5h4M6 11h4" />
     </svg>
   }
 
@@ -94,110 +134,156 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
     </div>
   }
 
-  /** Both wordings of every edit in one paragraph. Struck-through text is the one missing from the draft. */
-  function PassageDiffView({ diff, toggle, messages: m, disabled }: {
+  /**
+   * Stand in for the editor's text while its edits are reviewed. The editor stays in place underneath and
+   * keeps focus, so typing, sending and its own undo still work.
+   */
+  function RefinementReview({ editor, around: { head, tail }, diff, toggle, review, chips = [], messages: m, disabled }: {
+    editor: HTMLElement
+    around: NonNullable<DictationAction['review']>
     diff: PassageDiff
     toggle: (index: number) => void
+    review: (open: boolean) => void
+    chips?: readonly string[]
     messages: Readonly<RefinementMessages>
     disabled?: boolean
   }) {
-    return <p data-voice-diff="">
+    const layer = React.useRef<HTMLDivElement>(null)
+    const [hover, setHover] = React.useState<{ index: number; left: number; bottom: number }>()
+    React.useLayoutEffect(() => {
+      const node = layer.current
+      if (!node) return
+      const { opacity, minHeight } = editor.style
+      const style = getComputedStyle(editor)
+      for (const name of typography) node.style[name] = style[name]
+      const fit = () => {
+        node.style.left = `${editor.offsetLeft}px`
+        node.style.top = `${editor.offsetTop}px`
+        node.style.width = `${editor.offsetWidth}px`
+        // Removed words are only visible here, so the review can need another line.
+        editor.style.minHeight = `${node.offsetHeight}px`
+      }
+      fit()
+      editor.style.opacity = '0'
+      node.scrollTop = editor.scrollTop
+      node.querySelector('[data-voice-edit]')?.scrollIntoView?.({ block: 'nearest' })
+      const { activeElement, body } = editor.ownerDocument
+      if (!activeElement || activeElement === body) takeKeys(editor)
+      const resize = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(fit)
+      resize?.observe(editor)
+      resize?.observe(node)
+      return () => {
+        resize?.disconnect()
+        editor.style.opacity = opacity
+        editor.style.minHeight = minHeight
+        editor.scrollTop = node.scrollTop
+      }
+    }, [editor])
+    React.useEffect(() => {
+      const doc = editor.ownerDocument
+      const escape = (event: KeyboardEvent) => {
+        const path = event.composedPath()
+        if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented
+          || !path.includes(editor) && !(layer.current && path.includes(layer.current))) return
+        event.preventDefault()
+        event.stopPropagation()
+        review(false)
+      }
+      doc.addEventListener('keydown', escape, true)
+      return () => doc.removeEventListener('keydown', escape, true)
+    }, [editor, review])
+
+    const label = chips.values()
+    const plain = (text: string) => text.split(ATOM).flatMap((part, index) =>
+      index ? [<span key={index} style={chip}>{label.next().value ?? '…'}</span>, part] : [part])
+    const hovered = hover && diff[hover.index]
+    const other = hovered?.kind === 'edit' && shownText(hovered).trim() ? hovered.restored ? hovered.after : hovered.before : ''
+    return <div ref={layer} data-voice-review="" role="group" aria-label={m.compare} style={cover}
+      onMouseDown={event => { event.preventDefault(); takeKeys(editor) }}>
+      {plain(head)}
       {diff.map((segment, index) => {
-        if (segment.kind === 'same') return <span key={index}>{segment.text}</span>
+        const shown = shownText(segment)
+        if (!isVisibleEdit(segment)) return shown
         const { before, after, restored } = segment
-        if (!isVisibleEdit(segment)) return <span key={index}>{restored ? before : after}</span>
-        const label = `${m.before} ${before || '∅'} · ${m.after} ${after || '∅'}`
-        // An inline element wraps with the paragraph. A button would move as one block.
+        // A word that is not in the draft shows struck through, or the edit would have nothing to point at.
+        const missing = !shown.trim()
+        const enter = ({ currentTarget }: { currentTarget: HTMLElement }) => {
+          const { left, top } = currentTarget.getClientRects()[0] ?? currentTarget.getBoundingClientRect()
+          setHover({ index, left: Math.max(8, Math.min(left, innerWidth - 248)), bottom: innerHeight - top + 4 })
+        }
+        const leave = () => setHover(undefined)
+        // An inline element wraps with the text. A button would move as one block.
         return <span key={index} role="button" tabIndex={disabled ? -1 : 0} aria-disabled={disabled} aria-pressed={!restored}
-          aria-label={label} title={restored ? m.reapplyEdit : m.restoreEdit} data-voice-edit={index}
-          style={{ cursor: disabled ? 'default' : 'pointer' }}
+          aria-label={`${m.before} ${before || '∅'} · ${m.after} ${after || '∅'}`} data-voice-edit={index}
+          style={{ ...missing ? restored ? rejected : removed : restored ? kept : added, cursor: disabled ? 'default' : 'pointer' }}
+          onPointerEnter={enter} onPointerLeave={leave} onFocus={enter} onBlur={leave}
           onClick={() => { if (!disabled) toggle(index) }}
-          onKeyDown={(event: KeyboardEvent) => {
+          onKeyDown={(event: KeyEvent<HTMLElement>) => {
             if (disabled || event.repeat || event.key !== 'Enter' && event.key !== ' ') return
             event.preventDefault()
+            const target = event.currentTarget
             toggle(index)
-          }}>
-          {before && (restored ? <span style={kept}>{before}</span> : <del style={removed}>{before}</del>)}
-          {after && (restored ? <del style={rejected}>{after}</del> : <ins style={added}>{after}</ins>)}
-        </span>
+            // Some editors take focus back after every write.
+            requestAnimationFrame(() => target.focus({ preventScroll: true }))
+          }}>{missing ? restored ? after : before : shown}</span>
       })}
-    </p>
+      {plain(tail)}
+      {hover && other.trim() && <div ref={raise} popover="manual" role="tooltip"
+        style={{ ...bubble, left: hover.left, bottom: hover.bottom }}>
+        <span style={hovered?.kind === 'edit' && hovered.restored ? added : removed}>{other}</span>
+      </div>}
+    </div>
   }
 
-  function RefinementModal({ action, toggle, messages: m, disabled, onClose }: {
-    action: DictationAction
-    toggle: (index: number) => void
-    messages: Readonly<RefinementMessages>
-    disabled?: boolean
-    onClose: () => void
-  }) {
-    const { kind, model, original, diff, items, termCount } = action
-    const message = kind === 'stale' ? m.stale : kind === 'unchanged' ? m.unchanged : ''
-    const termsText = termCount === undefined ? '' : termCount > 0 ? `${m.termsIncluded} ${termCount}` : m.termsNone
-    const meta = [model, termsText].filter(Boolean).join(' · ')
-    return <Modal open onClose={onClose} title={m.compare} closeLabel={m.close}>
-      <div style={{
-        maxHeight: '58dvh', overflowY: 'auto', overflowWrap: 'anywhere', fontSize: 13, lineHeight: 1.6,
-        whiteSpace: 'pre-wrap', userSelect: 'text',
-      }}>
-        <div style={secondary}>{meta}</div>
-        {message && <p>{message}</p>}
-        {items.length > 0 && <section style={{ marginBlock: 12 }}>
-          <strong style={{ color: 'var(--dsw-alias-state-warn-primary)' }}>{m.warning}</strong>
-          {items.map(({ before, after }, i) => <div key={i}>{before || '∅'} → {after || '∅'}</div>)}
-        </section>}
-        {diff ? <>
-          <PassageDiffView diff={diff} toggle={toggle} messages={m} disabled={disabled} />
-          <div style={secondary}>{m.switchHint}</div>
-        </> : <><h4>{m.before}</h4><p>{original}</p></>}
-      </div>
-    </Modal>
-  }
-
-  function RefinementControls({ action, apply, toggle, messages: m, disabled }: {
+  function RefinementControls({ action, apply, toggle, review, editor, chips, messages: m, disabled }: {
     action: DictationAction
     apply: () => void
-    toggle: (index: number) => void
+    toggle: (index?: number) => void
+    review: (open: boolean) => void
+    /** The text field the review covers. */
+    editor: () => HTMLElement | null | undefined
+    /** Labels for the editor's inline objects, in draft order. Each takes one U+FFFC in the draft text. */
+    chips?: readonly string[]
     messages: Readonly<RefinementMessages>
     disabled?: boolean
   }) {
-    const [open, setOpen] = React.useState(false)
-    const { kind, model, diff, items, termsEnabled } = action
+    const { kind, model, diff, review: open, items, termsEnabled, termCount } = action
     const busy = kind === 'busy'
-    const redo = kind === 'redo'
-    const warn = kind === 'undo' && items.length > 0
-    const details = kind === 'unchanged' || kind === 'stale'
+    const settled = kind === 'unchanged' || kind === 'stale'
     const message = kind === 'timeout' ? m.refineTimeout : kind === 'failed' ? m.refineFailed
       : kind === 'stale' ? m.stale : kind === 'unchanged' ? m.unchanged : ''
-    const title = busy ? `${m.busy} · ${m.keep}` : diff ? m[redo ? 'redo' : 'undo']
-      : kind === 'selection' ? m.refineSelection : details ? message : [message, m.refine].filter(Boolean).join(' · ')
-    const summary = [title, model, warn ? m.warning : '', details ? m.compare : !diff && termsEnabled ? m.terms : '']
-      .filter(Boolean).join(' · ')
-    const diffItems = redo ? [] : items
-    const hint = [summary, ...diffItems.map(({ before, after }) => `${before || '∅'} → ${after || '∅'}`)].join('\n')
-    const ariaLabel = [summary, ...diffItems.map(({ before, after }) => `${m.before} ${before || '∅'} · ${m.after} ${after || '∅'}`)].join(' · ')
-    const compareTitle = [m.compare, model, warn ? m.warning : ''].filter(Boolean).join(' · ')
-    const icon = busy ? <StateDot state="ongoing" /> : diff ? <HistoryIcon redo={redo} warn={warn} />
-      : details ? <Compare size={18} /> : message ? <Retry size={18} /> : <Refine size={18} />
-    const canInspect = !!(diff || details)
-    if (open && !canInspect) setOpen(false)
+    const title = diff ? m.compare : busy ? `${m.busy} · ${m.keep}` : settled ? message
+      : kind === 'selection' ? m.refineSelection : [message, m.refine].filter(Boolean).join(' · ')
+    const warnings = kind === 'undo' && !open ? items : []
+    const summary = open ? m.done : [
+      title, model, termCount && `${m.termsIncluded} ${termCount}`, !diff && !settled && termsEnabled && m.terms, warnings.length && m.warning,
+    ].filter(Boolean).join(' · ')
+    const hint = [summary, ...warnings.map(({ before, after }) => `${before || '∅'} → ${after || '∅'}`)].join('\n')
+    const label = [summary, ...warnings.map(({ before, after }) => `${m.before} ${before || '∅'} · ${m.after} ${after || '∅'}`)].join(' · ')
+    const history = kind === 'redo' ? 'redo' : 'undo'
+    const field = open && diff && editor()
     return <>
-      <Tooltip label={hint} portal side="top" align="end" maxWidth={360}>
-        <Button type="button" size="sm" style={busy ? flexNone : compact} data-voice-action={kind} aria-label={ariaLabel}
-          aria-busy={busy} aria-haspopup={details ? 'dialog' : undefined} disabled={disabled && !busy && !details}
-          onMouseDown={preserveSelection} onClick={() => details ? setOpen(true) : apply()}>
-          {icon}{busy && m.keep}
-        </Button>
-      </Tooltip>
-      {diff && <Tooltip label={compareTitle} portal side="top" align="end">
-        <Button type="button" size="sm" style={compact} data-voice-action="compare" aria-label={compareTitle}
-          aria-haspopup="dialog" onMouseDown={preserveSelection} onClick={() => setOpen(true)}>
-          <Compare size={18} />
+      {open && <Tooltip label={m[history]} portal side="top" align="end">
+        <Button type="button" size="sm" style={compact} data-voice-action={history} aria-label={m[history]}
+          disabled={disabled} onMouseDown={preserveSelection} onClick={() => toggle()}>
+          <History redo={history === 'redo'} />
         </Button>
       </Tooltip>}
+      <Tooltip label={hint} portal side="top" align="end" maxWidth={360} openOnClick={settled}>
+        <Button type="button" size="sm" style={busy ? flexNone : compact} data-voice-action={open ? 'done' : diff ? 'compare' : kind}
+          aria-label={label} aria-busy={busy} disabled={disabled && !busy && !diff && !settled} onMouseDown={preserveSelection}
+          onClick={() => { if (diff) review(!open); else if (!settled) apply() }}>
+          {busy ? <StateDot state="ongoing" /> : <span style={{ position: 'relative', display: 'flex' }}>
+            {open || kind === 'unchanged' ? <Check size={18} /> : diff ? <Compare />
+              : message && !settled ? <Retry size={18} /> : <Refine size={18} />}
+            {(warnings.length > 0 || kind === 'stale') && <span data-voice-warning="" style={dot} />}
+          </span>}
+          {busy && m.keep}
+        </Button>
+      </Tooltip>
       <span role="status" style={srOnly}>{summary}</span>
-      {open && canInspect && <RefinementModal action={action} toggle={toggle} messages={m} disabled={disabled}
-        onClose={() => setOpen(false)} />}
+      {open && diff && field && createPortal(<RefinementReview editor={field} around={open} diff={diff} toggle={toggle}
+        review={review} chips={chips} messages={m} disabled={disabled} />, field.offsetParent ?? field.parentElement ?? field)}
     </>
   }
 

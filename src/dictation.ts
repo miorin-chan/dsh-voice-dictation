@@ -408,6 +408,7 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
     select,
     apply: history.apply,
     toggleEdit: history.toggle,
+    review: history.review,
     clearAction: history.clear,
   }
 }

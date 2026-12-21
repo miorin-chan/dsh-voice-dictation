@@ -11,19 +11,6 @@ export type PassageSegment =
 export type PassageDiff = readonly PassageSegment[]
 type PassageEdit = Extract<PassageSegment, { kind: 'edit' }>
 
-/** Where one edit shows in the current passage text, as half-open UTF-16 offsets. */
-export interface PassageMark {
-  /** Position in the diff, accepted by `toggleEdit`. */
-  readonly index: number
-  readonly before: string
-  readonly after: string
-  readonly restored: boolean
-  readonly start: number
-  readonly end: number
-  /** The shown side is empty, so the range covers a neighbouring word instead. */
-  readonly beside: boolean
-}
-
 const WORD = /[\p{L}\p{N}]/u
 const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u
 /** Bound the alignment table. A larger rewrite becomes one edit. */
@@ -139,13 +126,14 @@ export function diffPassage(original: string, refined: string, restored = false)
     }, [])
 }
 
-function shown(segment: PassageSegment): string {
+/** The wording of one segment that is in the draft. */
+export function shownText(segment: PassageSegment): string {
   return segment.kind === 'same' ? segment.text : segment.restored ? segment.before : segment.after
 }
 
 /** The passage as currently chosen, edit by edit. */
 export function passageText(diff: PassageDiff): string {
-  return diff.map(shown).join('')
+  return diff.map(shownText).join('')
 }
 
 /** Whether an edit changes more than blanks. Blank-only edits stay unmarked. */
@@ -166,44 +154,4 @@ export function restoreAll(diff: PassageDiff, restored: boolean): PassageDiff {
 export function toggleEdit(diff: PassageDiff, index: number): PassageDiff | undefined {
   if (diff[index]?.kind !== 'edit') return
   return diff.map((item, i) => i === index && item.kind === 'edit' ? { ...item, restored: !item.restored } : item)
-}
-
-/** The word touching one end of unchanged text, relative to its start. */
-function neighbour(segment: PassageSegment | undefined, side: 'first' | 'last') {
-  if (!segment) return
-  const text = shown(segment)
-  const parts = words(text)
-  const visible = parts.flatMap((part, i) => part.trim() ? [i] : [])
-  const index = side === 'first' ? visible[0] : visible.at(-1)
-  if (index === undefined) return
-  const start = parts.slice(0, index).join('').length
-  return { start, end: start + parts[index].length }
-}
-
-export function passageMarks(diff: PassageDiff): PassageMark[] {
-  const marks: PassageMark[] = []
-  let offset = 0
-  diff.forEach((segment, index) => {
-    const start = offset
-    const text = shown(segment)
-    offset += text.length
-    if (!isVisibleEdit(segment)) return
-    const { before, after, restored } = segment
-    const base = { index, before, after, restored }
-    if (text.trim()) {
-      marks.push({ ...base, start, end: offset, beside: false })
-      return
-    }
-    const next = neighbour(diff[index + 1], 'first')
-    if (next) {
-      marks.push({ ...base, start: offset + next.start, end: offset + next.end, beside: true })
-      return
-    }
-    const previous = diff[index - 1]
-    const last = neighbour(previous, 'last')
-    if (!previous || !last) return
-    const origin = start - shown(previous).length
-    marks.push({ ...base, start: origin + last.start, end: origin + last.end, beside: true })
-  })
-  return marks
 }

@@ -1,9 +1,7 @@
 import { locateExact } from '@miorin/draft-match'
 import { diffPassage, isRestored, passageText, restoreAll, toggleEdit, type PassageDiff } from './passage-diff.js'
 
-export {
-  isVisibleEdit, passageMarks, passageText, type PassageDiff, type PassageMark, type PassageSegment,
-} from './passage-diff.js'
+export { isVisibleEdit, passageText, type PassageDiff, type PassageSegment } from './passage-diff.js'
 
 export interface DictationDifference { readonly before: string; readonly after: string }
 
@@ -21,7 +19,10 @@ export interface VoiceRefinement {
   refine(text: string, signal: AbortSignal, trigger: 'manual' | 'auto'): Promise<RefinementOutcome>
 }
 
-/** `refine` covers the last dictation, `selection` the text selected in the editor. */
+/**
+ * `refine` covers the last dictation, `selection` the text selected in the editor.
+ * `undo` and `redo` say whether the draft holds any refined wording.
+ */
 export type RefinementActionKind = 'refine' | 'selection' | 'busy' | 'undo' | 'redo' | 'timeout' | 'failed' | 'unchanged' | 'stale'
 
 export interface DictationAction {
@@ -31,6 +32,8 @@ export interface DictationAction {
   readonly items: readonly DictationDifference[]
   /** Present once a refinement was applied. Joined, it always equals the passage in the draft. */
   readonly diff?: PassageDiff
+  /** Present while the user goes through the edits. It holds the draft around the passage. */
+  readonly review?: { readonly head: string; readonly tail: string }
   readonly termsEnabled?: boolean
   readonly termCount?: number
 }
@@ -91,10 +94,7 @@ interface PassageEntry {
   diff?: PassageDiff
   /** Came from the editor's selection instead of a dictation. */
   selected?: boolean
-  /** The mix of wordings that undo replaced, so redo returns to it. */
-  undone?: PassageDiff
-  /** Earlier mixes the editor's own undo and redo can bring back. */
-  past?: readonly PassageDiff[]
+  reviewing: boolean
   anchor?: PassageAnchor
   pendingAnchor?: PendingAnchor & { readonly expected?: PassageAnchor }
   pending?: AbortController
@@ -174,22 +174,15 @@ export function reanchorPassage(anchor: PassageAnchor, draft: DraftSnapshot): Pa
   return { draft: draft.text, fragment: anchor.fragment, start: next.start, end: next.end, revision: draft.revision }
 }
 
-/** Recognize an earlier mix in the passage's place while the text around it is unchanged, as after an editor undo. */
-function tracePast({ anchor, past = [] }: PassageEntry, draft: DraftSnapshot) {
-  if (!anchor || draft.text === anchor.draft) return
+/** Recognize one switch back or forth in the passage's place, as after an editor undo. */
+function traceSwitch({ anchor, diff }: PassageEntry, draft: DraftSnapshot) {
+  if (!anchor || !diff) return
   const head = anchor.draft.slice(0, anchor.start), tail = anchor.draft.slice(anchor.end)
-  const diff = past.find(mix => draft.text === head + passageText(mix) + tail)
-  if (!diff) return
-  const fragment = passageText(diff), { start } = anchor
-  return { diff, anchor: { draft: draft.text, fragment, start, end: start + fragment.length, revision: draft.revision } }
-}
-
-/** Move to another mix and remember the one it replaces. */
-function moveTo(entry: PassageEntry, diff: PassageDiff, undone?: PassageDiff) {
-  const text = passageText(diff)
-  entry.past = [...(entry.past ?? []).filter(mix => passageText(mix) !== text), entry.diff ?? restoreAll(diff, true)]
-  entry.diff = diff
-  entry.undone = undone
+  const mixes = [restoreAll(diff, true), restoreAll(diff, false), ...diff.map((_, index) => toggleEdit(diff, index))]
+  const next = mixes.find(mix => mix && draft.text === head + passageText(mix) + tail)
+  if (!next) return
+  const fragment = passageText(next), { start } = anchor
+  return { diff: next, anchor: { draft: draft.text, fragment, start, end: start + fragment.length, revision: draft.revision } }
 }
 
 function trimRange(text: string, { start, end }: TextRange): TextRange | undefined {
@@ -198,7 +191,7 @@ function trimRange(text: string, { start, end }: TextRange): TextRange | undefin
   return { start: start + selected.length - selected.trimStart().length, end: end - selected.length + selected.trimEnd().length }
 }
 
-function toAction({ plan, original, outcome, diff, pending, selected }: PassageEntry): DictationAction {
+function toAction({ plan, original, outcome, diff, pending, selected, anchor, reviewing }: PassageEntry): DictationAction {
   const items = outcome?.status === 'polished' ? outcome.items ?? [] : []
   const termCount = outcome && 'termCount' in outcome ? outcome.termCount : undefined
   const kind: RefinementActionKind = pending ? 'busy'
@@ -209,6 +202,7 @@ function toAction({ plan, original, outcome, diff, pending, selected }: PassageE
   return {
     kind, model: plan.model, original, items,
     ...(diff ? { diff } : {}),
+    ...(diff && anchor && reviewing ? { review: { head: anchor.draft.slice(0, anchor.start), tail: anchor.draft.slice(anchor.end) } } : {}),
     ...(plan.termsEnabled !== undefined ? { termsEnabled: plan.termsEnabled } : {}),
     ...(termCount !== undefined ? { termCount } : {}),
   }
@@ -223,9 +217,9 @@ export function createPassageRefinement(
   let pendingScope: PlanScope | undefined
   let offer: SelectionOffer | undefined
 
-  /** The selection action, unless the passage is busy or already covers the same text. */
+  /** The selection action, unless the passage is busy, under review or already covers the same text. */
   function offered(): DictationAction | undefined {
-    if (!offer?.action || passage?.pending) return
+    if (!offer?.action || passage?.pending || passage?.reviewing) return
     const { start, end, draft } = offer.anchor
     const covered = passage?.anchor && passage.outcome?.status !== 'stale' && trimRange(passage.anchor.draft, passage.anchor)
     return covered && passage?.anchor?.draft === draft && covered.start === start && covered.end === end ? undefined : offer.action
@@ -264,7 +258,8 @@ export function createPassageRefinement(
     const draft = host.readDraft()
     if (!draft) return
     let next: PassageAnchor | undefined
-    const traced = entry.pendingAnchor ? undefined : tracePast(entry, draft)
+    const typed = !entry.pendingAnchor && entry.anchor?.draft !== draft.text
+    const traced = typed ? traceSwitch(entry, draft) : undefined
     if (entry.pendingAnchor) {
       if (draft.revision === entry.pendingAnchor.afterRevision) return
       const { expected, fragment } = entry.pendingAnchor
@@ -281,10 +276,9 @@ export function createPassageRefinement(
     if (host.acceptRange && !host.acceptRange(draft, range)) return
     entry.anchor = next
     entry.pendingAnchor = undefined
-    if (traced) {
-      moveTo(entry, traced.diff, isRestored(traced.diff) ? entry.diff : undefined)
-      emit()
-    }
+    if (traced) entry.diff = traced.diff
+    // Typing around the passage means the user is done reviewing.
+    else if (typed) entry.reviewing = false
     return range
   }
 
@@ -297,12 +291,14 @@ export function createPassageRefinement(
         : plan && host.isPlanCurrent && !host.isPlanCurrent(plan))) setOffer(undefined)
     }
     if (!passage) return
+    const { diff, reviewing } = passage
     const range = resolve(passage)
     if (!range) clear()
+    else if (diff !== passage.diff || reviewing !== passage.reviewing) emit()
     return range
   }
 
-  function replaceDiff(entry: PassageEntry, diff: PassageDiff, change: { outcome?: RefinementOutcome; undone?: PassageDiff } = {}) {
+  function replaceDiff(entry: PassageEntry, diff: PassageDiff, outcome = entry.outcome) {
     const text = passageText(diff)
     const range = sync()
     if (!range || passage !== entry) return
@@ -326,24 +322,24 @@ export function createPassageRefinement(
         ...result.pending, expected: { draft: next, fragment, start: range.start, end: range.start + fragment.length },
       }
     }
-    moveTo(entry, diff, change.undone)
-    if (change.outcome) entry.outcome = change.outcome
+    entry.diff = diff
+    entry.outcome = outcome
     emit()
   }
 
-  /** The applied edits and where the passage sits now. Reads the last `sync` without retiring anything. */
-  function locate(): { readonly start: number; readonly end: number; readonly diff: PassageDiff } | undefined {
-    if (!passage?.diff || !passage.anchor || passage.pendingAnchor) return
-    const { anchor: { draft, start, end }, diff } = passage
-    return surface().readDraft()?.text === draft ? { start, end, diff } : undefined
-  }
-
-  /** Switch one edit between the original and the refined wording. No model is involved. */
-  function toggle(index: number) {
+  /** Switch one edit, or without an index the whole passage, between both wordings. No model is involved. */
+  function toggle(index?: number) {
     const entry = passage
     if (!entry?.diff || entry.pending || surface().isLocked?.() || !sync() || passage !== entry) return
-    const diff = toggleEdit(entry.diff, index)
+    const diff = index === undefined ? restoreAll(entry.diff, !isRestored(entry.diff)) : toggleEdit(entry.diff, index)
     if (diff) replaceDiff(entry, diff)
+  }
+
+  /** Open or close the review of an applied refinement. The draft always holds what the review shows. */
+  function review(open: boolean) {
+    if (!passage?.diff || passage.reviewing === open || !sync() || !passage) return
+    passage.reviewing = open
+    emit()
   }
 
   /** Follow the editor's selection. The plan is read once per selection and nothing is sent before `apply`. */
@@ -395,11 +391,7 @@ export function createPassageRefinement(
     }
     const range = sync()
     if (!range || passage !== entry || surface().isLocked?.()) return
-    const { kind, diff } = toAction(entry)
-    if (diff) {
-      return kind === 'undo' ? replaceDiff(entry, restoreAll(diff, true), { undone: diff })
-        : replaceDiff(entry, entry.undone ?? restoreAll(diff, false))
-    }
+    const { kind } = toAction(entry)
     if (kind !== 'refine' && kind !== 'selection' && kind !== 'failed' && kind !== 'timeout') return
     const pending = entry.pending = new AbortController()
     emit()
@@ -417,7 +409,8 @@ export function createPassageRefinement(
       entry.outcome = outcome
       return emit()
     }
-    replaceDiff(entry, diffPassage(entry.original, outcome.text), { outcome })
+    entry.reviewing = trigger === 'manual'
+    replaceDiff(entry, diffPassage(entry.original, outcome.text), outcome)
   }
 
   function attach(prepared: PreparedPassage, target: { anchor: PassageAnchor } | { pending: PendingAnchor }, selected = false) {
@@ -427,7 +420,7 @@ export function createPassageRefinement(
     passage?.scope?.abort()
     const { plan, original, outcome, showing, scope } = prepared
     passage = {
-      plan, original, outcome, scope, selected,
+      plan, original, outcome, scope, selected, reviewing: false,
       ...(outcome?.status === 'polished' ? { diff: diffPassage(original, outcome.text, showing === 'original') } : {}),
       ...('anchor' in target ? { anchor: target.anchor } : { pendingAnchor: target.pending }),
     }
@@ -454,7 +447,7 @@ export function createPassageRefinement(
     if (passage?.plan === plan && plan.automatic) void apply('auto')
   }
 
-  return { clear, sync, locate, select, toggle, apply: () => apply('manual'), attach, acceptLatePlan, read }
+  return { clear, sync, select, toggle, review, apply: () => apply('manual'), attach, acceptLatePlan, read }
 }
 
 export type PassageRefinement = ReturnType<typeof createPassageRefinement>
