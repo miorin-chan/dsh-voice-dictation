@@ -90,7 +90,7 @@ const messages: Record<string, RefinementMessages> = {
     done: 'Terminar la comparación',
     before: 'Original',
     after: 'Revisado',
-    warning: 'Comprueba estos cambios',
+    warning: 'Compruebe estos cambios',
     unchanged: 'Sin cambios',
     stale: 'Configuración modificada. Se conservó el original',
     refineTimeout: 'Tiempo agotado, se conservó el original',

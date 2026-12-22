@@ -46,10 +46,10 @@ const baseMessages: Record<string, VoiceBaseMessages> = {
   es: {
     start: 'Iniciar dictado', stop: 'Detener y transcribir', cancel: 'Cancelar', close: 'Cerrar', discard: 'Descartar texto',
     discardAudio: 'Descartar grabación', cloud: 'Nube', requesting: 'Conectando el micrófono…', recording: 'Grabando',
-    transcribing: 'Transcribiendo…', waking: 'Activando…', review: 'Confirma dónde insertar', insert: 'Insertar',
+    transcribing: 'Transcribiendo…', waking: 'Activando…', review: 'Confirme dónde insertar', insert: 'Insertar',
     copy: 'Copiar todo', settings: 'Ajustes de voz',
     retry: 'Reintentar transcripción', restart: 'Volver a grabar', failed: 'Falló la transcripción. Grabación conservada',
-    unavailable: 'No se puede grabar', deviceMissing: 'Micrófono no disponible', permission: 'Permite el acceso al micrófono',
+    unavailable: 'No se puede grabar', deviceMissing: 'Micrófono no disponible', permission: 'Permita el acceso al micrófono',
     empty: 'No se detectó voz', interrupted: 'Grabación interrumpida', tooLarge: 'Grabación no válida o demasiado larga',
     notReady: 'La entrada de voz no está lista', disconnected: 'Servicio de voz desconectado',
   },
