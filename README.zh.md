@@ -27,7 +27,7 @@ import { createVoiceControls } from '@miorin/dsh-voice-dictation/react'
 const { useVoiceDictation, VoiceControls, VoiceTrigger, VoiceActivity } = createVoiceControls(React, UI, createPortal)
 ```
 
-## ACP 代理
+## ACP 示例
 
 受控输入框先同步更新草稿引用，再等 React 提交新文本后恢复光标。
 `writeAndRestoreCaret` 代表这段编辑器逻辑，[展开示例](README.md#acp-example)展示了引用和回调的分工。

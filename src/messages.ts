@@ -37,7 +37,7 @@ const baseMessages: Record<string, VoiceBaseMessages> = {
     start: 'Diktat starten', stop: 'Stoppen und transkribieren', cancel: 'Abbrechen', close: 'Schließen', discard: 'Text verwerfen',
     discardAudio: 'Aufnahme verwerfen', cloud: 'Cloud', requesting: 'Mikrofon wird verbunden…', recording: 'Aufnahme läuft',
     transcribing: 'Transkription läuft…', waking: 'Wird aktiviert…', review: 'Einfügeposition prüfen', insert: 'Einfügen',
-    copy: 'Alles kopieren', settings: 'Spracheingabe',
+    copy: 'Alles kopieren', settings: 'Einstellungen für Spracheingabe',
     retry: 'Transkription wiederholen', restart: 'Neu aufnehmen', failed: 'Transkription fehlgeschlagen. Aufnahme behalten',
     unavailable: 'Aufnahme nicht verfügbar', deviceMissing: 'Mikrofon nicht verfügbar', permission: 'Mikrofonzugriff erlauben',
     empty: 'Keine Sprache erkannt', interrupted: 'Aufnahme unterbrochen', tooLarge: 'Aufnahme ungültig oder zu lang',
@@ -81,7 +81,7 @@ const baseMessages: Record<string, VoiceBaseMessages> = {
     retry: 'Повторить распознавание', restart: 'Записать заново', failed: 'Сбой распознавания. Запись сохранена',
     unavailable: 'Запись недоступна', deviceMissing: 'Микрофон недоступен', permission: 'Разрешите доступ к микрофону',
     empty: 'Речь не обнаружена', interrupted: 'Запись прервана', tooLarge: 'Запись повреждена или слишком длинная',
-    notReady: 'Голосовой ввод не готов', disconnected: 'Служба распознавания недоступна',
+    notReady: 'Голосовой ввод не готов', disconnected: 'Служба распознавания отключена',
   },
 }
 
