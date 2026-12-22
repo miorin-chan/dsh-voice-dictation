@@ -2,6 +2,11 @@
 
 All notable changes to `@miorin/dsh-voice-dictation` will be documented in this file.
 
+## 0.2.1 — 2026-12-22
+
+- Merge consecutive dictations into one span and place the refine button to the left of the microphone control.
+- Align localized labels with formal address and host terminology across all eight locales.
+
 ## 0.2.0 — 2026-12-21
 
 - Compare a refinement over the text field itself, with word-level marks, and switch single edits or the whole passage.
