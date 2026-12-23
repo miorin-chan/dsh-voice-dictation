@@ -234,7 +234,8 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
     const hoveredEdit = hovered?.kind === 'edit' ? hovered : undefined
     const compound = Boolean(hoveredEdit?.steps && hoveredEdit.steps.length >= 3)
     const other = hoveredEdit && !compound && shownText(hoveredEdit).trim() ? hoveredEdit.restored ? hoveredEdit.after : hoveredEdit.before : ''
-    const singleSource = hoveredEdit && !compound && hoveredEdit.steps?.[1]
+    const multiSource = new Set(diff.flatMap(seg => seg.kind === 'edit' && seg.steps ? seg.steps.slice(1).map(s => s.morphismId).filter(Boolean) : [])).size > 1
+    const singleSource = multiSource && hoveredEdit && !compound && hoveredEdit.steps?.[1]
       ? stepTitle(hoveredEdit.steps[1].morphismId, model, m) : ''
     const showBubble = Boolean(hoveredEdit && (compound || other.trim() || hoveredEdit.advisories?.length))
     const trailingBreak = (tail || diff.map(displayed).join('') || head).endsWith('\n')
