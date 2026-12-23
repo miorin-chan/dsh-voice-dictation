@@ -123,6 +123,14 @@ Click a change to switch only those words, or switch the whole passage from the 
 The field always holds the text shown, keeps focus and returns on typing, Escape or the check button.
 It needs a positioned ancestor. Selecting text in the field also offers refinement.
 The selection is sent only on click.
+
+When returning a `polished` result, supply `trace` to keep individual patches and intermediate wording.
+Set `VoiceRefinement.stepTitle(morphismId)` to return the localized step name or the model used for this call.
+The controller captures each title when it creates the comparison, falling back to the step ID.
+When the trace is missing or cannot reproduce the result, the shared word diff compares both texts
+and uses the plan's display name.
+Continuing with a different model preserves the earlier segment's labels.
+
 For custom integrations, a direct `refinement` takes precedence over the reader.
 The build inlines Draft Match for local positioning, and exports `@miorin/dsh-voice-dictation/refinement`
 and `@miorin/dsh-voice-dictation/refinement-react` so native and custom editors share one state machine,
@@ -138,7 +146,7 @@ Call `start()`, `stop()`, `keepOriginal()`, `retry()`, `insertPending()` or `can
 Call `sync()` on draft, selection and settings changes, `apply()` to activate the current refinement action,
 and `cancel()` on teardown.
 Call `select()` when the selection changes to offer refinement for the selected text.
-`action.diff` holds the word-level edits.
+`action.diff` holds the edits and any step snapshots.
 Switch one with `toggleEdit(index)` or the whole passage with `toggleEdit()`.
 `review(true)` starts a comparison and adds the text around the passage as `action.review`.
 Browser visibility and keyboard handling belong to the React entry.

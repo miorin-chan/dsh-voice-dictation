@@ -4,9 +4,13 @@
  * `after` rebuilds the refinement, whitespace included.
  */
 
+import { diffToPatches } from '@miorin/text-morphisms/core'
+
 export interface PassageEditStep {
   readonly nodeId: string | null
   readonly morphismId: string | null
+  /** Display name captured from this segment's refinement plan. */
+  readonly title?: string
   readonly text: string
 }
 
@@ -14,6 +18,8 @@ export interface PassageEditAdvisory {
   readonly severity: 'info' | 'warn'
   readonly code?: string
   readonly message: string
+  /** First snapshot to which this advisory applies in a compound edit. */
+  readonly stepIndex?: number
 }
 
 export type PassageSegment =
@@ -23,6 +29,8 @@ export type PassageSegment =
       readonly before: string
       readonly after: string
       readonly restored: boolean
+      /** Provider label for a full-text rewrite without a usable step trace. */
+      readonly source?: string
       /** Ordered step snapshots `[original, step1, ..., final]` when backed by a PipelineTrace. */
       readonly steps?: readonly PassageEditStep[]
       /** Current index into `steps` (`0` = original, `steps.length - 1` = final). */
@@ -34,93 +42,13 @@ export type PassageSegment =
 export type PassageDiff = readonly PassageSegment[]
 type PassageEdit = Extract<PassageSegment, { kind: 'edit' }>
 
-const WORD = /[\p{L}\p{N}]/u
-const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u
-/** Bound the alignment table. A larger rewrite becomes one edit. */
-const MAX_CELLS = 4_000_000
-
-let segmenter: Intl.Segmenter | undefined
-
-function words(text: string): string[] {
-  segmenter ??= new Intl.Segmenter(undefined, { granularity: 'word' })
-  return Array.from(segmenter.segment(text), item => item.segment)
-}
-
-function letters(text: string): number {
-  return Array.from(text).filter(char => WORD.test(char)).length
-}
-
-/** Whether cutting between two characters would split a word written with spaces. */
-function joined(left: string | undefined, right: string | undefined): boolean {
-  return !!left && !!right && WORD.test(left) && WORD.test(right) && !UNSPACED.test(left) && !UNSPACED.test(right)
+export function activeAdvisories(edit: PassageEdit): readonly PassageEditAdvisory[] {
+  if (edit.restored || !edit.advisories) return []
+  const final = (edit.steps?.length ?? 1) - 1
+  return edit.advisories.filter(item => (item.stepIndex ?? final) <= (edit.activeStep ?? final))
 }
 
 function same(text: string): PassageSegment { return { kind: 'same', text } }
-function edit(before: string, after: string, restored: boolean): PassageSegment { return { kind: 'edit', before, after, restored } }
-
-/** Pair up equal words by longest common subsequence, in order. */
-function align(a: readonly string[], b: readonly string[]): (readonly [number, number])[] {
-  if (!a.length || !b.length || a.length * b.length > MAX_CELLS) return []
-  const width = b.length + 1
-  const table = new Uint32Array((a.length + 1) * width)
-  for (let i = a.length - 1; i >= 0; i--) {
-    for (let j = b.length - 1; j >= 0; j--) {
-      table[i * width + j] = a[i] === b[j] ? table[(i + 1) * width + j + 1] + 1
-        : Math.max(table[(i + 1) * width + j], table[i * width + j + 1])
-    }
-  }
-  const pairs: (readonly [number, number])[] = []
-  for (let i = 0, j = 0; i < a.length && j < b.length;) {
-    if (a[i] === b[j]) pairs.push([i++, j++])
-    else if (table[(i + 1) * width + j] >= table[i * width + j + 1]) i++
-    else j++
-  }
-  return pairs
-}
-
-/** Segmentation depends on context, so `先别 → 先` can hide a plain removal of `别`. */
-function narrow({ before, after, restored }: PassageEdit): PassageSegment[] {
-  if (before === after) return [same(before)]
-  const a = Array.from(before), b = Array.from(after)
-  let head = 0
-  while (head < a.length && head < b.length && a[head] === b[head]) head++
-  let tail = 0
-  while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++
-  const left = a.slice(head, a.length - tail), right = b.slice(head, b.length - tail)
-  const changed = left.length ? left : right
-  if (!head && !tail || left.length && right.length
-    || joined(a[head - 1], changed[0]) || joined(changed.at(-1), a[a.length - tail])) return [edit(before, after, restored)]
-  return [
-    ...head ? [same(a.slice(0, head).join(''))] : [],
-    edit(left.join(''), right.join(''), restored),
-    ...tail ? [same(a.slice(a.length - tail).join(''))] : [],
-  ]
-}
-
-const size = (item: PassageEdit) => Math.max(letters(item.before), letters(item.after))
-
-/** A gap of blanks, or a lone word character between longer edits, reads as part of one edit. */
-function bridges(gap: string, left: PassageEdit, right: PassageEdit): boolean {
-  if (!gap.trim()) return true
-  return Array.from(gap.trim()).length === 1 && letters(gap) === 1 && size(left) > 1 && size(right) > 1
-}
-
-function append(result: PassageSegment[], next: PassageSegment): PassageSegment[] {
-  const last = result.at(-1)
-  if (next.kind === 'same') {
-    if (!next.text) return result
-    if (last?.kind === 'same') result[result.length - 1] = same(last.text + next.text)
-    else result.push(next)
-    return result
-  }
-  const previous = last?.kind === 'same' ? result.at(-2) : last
-  const gap = last?.kind === 'same' ? last.text : ''
-  if (previous?.kind === 'edit' && bridges(gap, previous, next)) {
-    result.splice(result.length - (gap ? 2 : 1))
-    result.push(edit(previous.before + gap + next.before, previous.after + gap + next.after, next.restored))
-  } else result.push(next)
-  return result
-}
 
 function mergeSame(result: PassageSegment[], item: PassageSegment): PassageSegment[] {
   if (item.kind === 'same' && !item.text) return result
@@ -130,26 +58,17 @@ function mergeSame(result: PassageSegment[], item: PassageSegment): PassageSegme
   return result
 }
 
-/** Compare whole words so an edit reads as a word, not as scattered letters. */
-export function diffPassage(original: string, refined: string, restored = false): PassageDiff {
-  const a = words(original), b = words(refined)
-  let head = 0
-  while (head < a.length && head < b.length && a[head] === b[head]) head++
-  let tail = 0
-  while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++
-  const left = a.slice(head, a.length - tail), right = b.slice(head, b.length - tail)
-  const raw: PassageSegment[] = [same(a.slice(0, head).join(''))]
-  let i = 0, j = 0
-  for (const [x, y] of [...align(left, right), [left.length, right.length] as const]) {
-    if (x > i || y > j) raw.push(edit(left.slice(i, x).join(''), right.slice(j, y).join(''), restored))
-    if (x < left.length) raw.push(same(left[x]))
-    i = x + 1
-    j = y + 1
+/** Project the shared word diff when a provider only supplies the two texts. */
+export function diffPassage(original: string, refined: string, restored = false, source?: string): PassageDiff {
+  const result: PassageSegment[] = []
+  let cursor = 0
+  for (const { start, end, to } of diffToPatches(original, refined)) {
+    if (start > cursor) result.push(same(original.slice(cursor, start)))
+    result.push({ kind: 'edit', before: original.slice(start, end), after: to!, restored, ...(source ? { source } : {}) })
+    cursor = end
   }
-  raw.push(same(a.slice(a.length - tail).join('')))
-  return raw.reduce(append, [])
-    .flatMap(item => item.kind === 'edit' ? narrow(item) : [item])
-    .reduce<PassageSegment[]>(mergeSame, [])
+  if (cursor < original.length) result.push(same(original.slice(cursor)))
+  return result
 }
 
 /** Join two diffs with an unchanged separator while preserving each edit's restored state. */

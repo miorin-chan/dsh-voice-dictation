@@ -179,6 +179,82 @@ test('refinement notices use the existing button, tooltip and accessible status 
   }
 })
 
+test('the action summarizes only active positioned warnings, including intermediate snapshots', () => {
+  interface Node { props: Record<string, unknown>; children: Node[] }
+  const { RefinementControls } = createRefinementControls({
+    createElement: (_: unknown, props: unknown, ...children: unknown[]) => ({ props: props ?? {}, children }),
+  } as never, {} as never, child => child as never)
+  const messages = refinementMessages('zh')
+  const warn = (message: string) => ({ severity: 'warn' as const, message })
+  const risk = '先别提交 → 先提交'
+  const summary = (activeStep: number, extra: string[] = [], positioned = true) => {
+    const tree = RefinementControls({
+      action: {
+        kind: 'undo', model: 'test', original: 'A P I 先别提交', items: [{ before: '先别提交', after: '先提交' }],
+        diff: [
+          { kind: 'edit', restored: false, before: 'A P I', after: 'API', advisories: extra.map(warn) },
+          { kind: 'edit', restored: activeStep === 0, before: ' 先别提交', after: '先提交', activeStep,
+            steps: [
+              { nodeId: null, morphismId: null, text: ' 先别提交' },
+              { nodeId: 'trim', morphismId: 'trim', text: '先别提交' },
+              { nodeId: 'rewrite', morphismId: 'rewrite', text: '先提交' },
+            ],
+            advisories: positioned ? [{ ...warn(risk), stepIndex: 2 }, { severity: 'info', message: 'info' }] : [],
+          },
+        ],
+      },
+      apply() {}, toggle() {}, review() {}, editor: () => null, messages,
+    }) as unknown as Node
+    const tooltip = tree.children[1], button = tooltip.children[0]
+    const hint = String(tooltip.props.label)
+    assert.equal(String(button.props['aria-label']), hint.replaceAll('\n', ' · '))
+    const dot = button.children[0].children.some(node => node && node.props['data-voice-warning'] === '')
+    assert.equal(dot, hint.includes(messages.warning))
+    return hint.split('\n').slice(1)
+  }
+  assert.deepEqual(summary(2), [risk])
+  assert.deepEqual(summary(1), [], 'undo the step that introduced the risk')
+  assert.deepEqual(summary(0), [], 'the unrelated API edit remains in the draft')
+  assert.deepEqual(summary(2, ['a', 'a', 'b', 'c', 'd']), ['a', 'b', 'c'])
+  assert.deepEqual(summary(0, ['a']), ['a'])
+  assert.deepEqual(summary(2, [], false), [risk], 'without positioned warnings use the provider summary')
+})
+
+test('review names each model and third-party step from the segment that produced it', () => {
+  interface Node { props: Record<string, unknown>; children: Node[] }
+  let index = 0
+  const { RefinementControls } = createRefinementControls({
+    useState: () => [{ index, left: 0, bottom: 0 }], useRef: () => ({}), useLayoutEffect() {}, useEffect() {},
+    createElement: (type: unknown, props: unknown, ...children: unknown[]) => ({ type, props: props ?? {}, children }),
+  } as never, {} as never, child => child as never)
+  const edit = (title: string, extra = false, activeStep = extra ? 2 : 1) => ({
+    kind: 'edit' as const, before: 'a', after: extra ? 'A。' : 'A', restored: false,
+    activeStep, advisories: extra ? [{ severity: 'warn' as const, message: 'check punctuation', stepIndex: 2 }] : [],
+    steps: [
+      { nodeId: null, morphismId: null, text: 'a' },
+      { nodeId: 'step', morphismId: 'rewrite', title, text: 'A' },
+      ...extra ? [{ nodeId: 'stop', morphismId: 'punctuation', title: '句末标点', text: 'A。' }] : [],
+    ],
+  })
+  const bubble = (...diff: ReturnType<typeof edit>[]) => {
+    const tree = RefinementControls({
+      action: { kind: 'undo', model: 'latest', original: 'a', items: [], diff, review: { head: '', tail: '' } },
+      apply() {}, toggle() {}, review() {}, editor: () => ({} as HTMLElement), messages: refinementMessages('zh'),
+    }) as unknown as Node
+    const overlay = tree.children.at(-1)! as Node & { type: (props: Node['props']) => Node }
+    const tooltip = overlay.type(overlay.props).children.find(child => child?.props?.role === 'tooltip')
+    return JSON.stringify(tooltip?.children)
+  }
+  assert.doesNotMatch(bubble(edit('first')), /first/, 'single source stays implicit')
+  assert.match(bubble(edit('first'), edit('second')), /first/)
+  index = 1
+  assert.match(bubble(edit('first'), edit('second')), /second/)
+  const compound = bubble(edit('first'), edit('second', true))
+  assert.match(compound, /原文.*second.*句末标点.*check punctuation/)
+  assert.doesNotMatch(compound, /first|latest/)
+  assert.doesNotMatch(bubble(edit('first'), edit('second', true, 1)), /check punctuation/)
+})
+
 test('RefinementReview mirrors editor geometry, overflow, wrapping and DSH file-diff tokens', t => {
   interface VNode { type: unknown; props: Record<string, unknown>; children: unknown[] }
   const layout: (() => void | (() => void))[] = []

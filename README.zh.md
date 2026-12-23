@@ -90,6 +90,13 @@ return <VoiceControls voice={voice} />
 手动润色后在文本框原位展开对照，点击改动可逐处切换，也可在工具栏切换整段。
 文本框始终保存所显示的文字并保持焦点，继续键入、按 Esc 或点对勾后恢复原样。
 文本框需有定位祖先。文本框内选中文字时也会出现润色按钮，点击后才发送选中部分。
+
+`polished` 结果附上 `trace` 后，可按补丁逐处切换并保留中间写法。
+在 `VoiceRefinement.stepTitle(morphismId)` 返回本地化步骤名或本次实际使用的模型名。
+生成对照时将标题保存在该段快照里，缺省使用步骤标识。
+缺少轨迹或无法回放出润色结果时，共享词级差异算法直接比较两份文字，沿用本段计划的显示名。
+后续录音改用其他模型，已有改动保留各自的来源。
+
 构建时内联 Draft Match 的精确匹配，草稿上下文留在编辑器。
 包内同时导出 `@miorin/dsh-voice-dictation/refinement` 与 `@miorin/dsh-voice-dictation/refinement-react`，
 供原生输入框与自建编辑器复用同一套润色状态机、八语文案与控件。
@@ -103,7 +110,7 @@ return <VoiceControls voice={voice} />
 录音、等待和确认使用 `start()`、`stop()`、`keepOriginal()`、`retry()`、`insertPending()`、`cancel()`。
 草稿、选区和设置变化时调用 `sync()`，润色按钮调用 `apply()`。
 选区变化时调用 `select()` 可提供「润色选中文字」。
-`action.diff` 是按词划分的改动，用 `toggleEdit(index)` 切换一处，用 `toggleEdit()` 切换整段。
+`action.diff` 保存改动及可用的步骤快照，用 `toggleEdit(index)` 切换一处，用 `toggleEdit()` 切换整段。
 `review(true)` 开始对照，此时 `action.review` 给出这一段前后的文字。
 使用方处理键盘、页面隐藏和卸载时的取消。
 

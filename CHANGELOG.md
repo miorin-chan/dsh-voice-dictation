@@ -5,6 +5,9 @@ All notable changes to `@miorin/dsh-voice-dictation` will be documented in this 
 ## Unreleased
 
 - Show localized provider notices for both changed and unchanged text, including consecutive dictations.
+- Preserve exact pipeline edits and per-segment step titles from `VoiceRefinement.stepTitle`.
+  Use the shared word diff for results without a replayable trace.
+- Remove a warning from the comparison and summary when its edit or step is undone.
 
 ## 0.2.1 — 2026-12-22
 

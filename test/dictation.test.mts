@@ -3,13 +3,13 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   createPassageRefinement, createVoiceDictation, insertTranscript, passageText, preparePassage, RecordingError, VoiceRuntime,
-  type DictationAction, type DictationEditor, type RefinementOutcome, type SpeechRemote, type SpeechRequest,
+  type DictationAction, type DictationEditor, type RefinementOutcome, type RefinementTrace, type SpeechRemote, type SpeechRequest,
   type SpeechTranscript, type VoiceDictation, type VoiceRefinement,
 } from '../dist/index.js'
 
 const original = '先别提交，等我确认'
-const edited = (restored: boolean) => [
-  { kind: 'same', text: '先' }, { kind: 'edit', before: '别', after: '', restored }, { kind: 'same', text: '提交，等我确认' },
+const edited = (restored: boolean, source = 'chosen') => [
+  { kind: 'same', text: '先' }, { kind: 'edit', before: '别', after: '', restored, source }, { kind: 'same', text: '提交，等我确认' },
 ]
 const success = (text = original) => ({ ok: true as const, value: { text, audioSeconds: 1, inferenceSeconds: 0.1 } })
 
@@ -179,7 +179,7 @@ test('auto refinement runs before a single insertion and preserves original on k
       action: {
         kind: 'undo', model: 'Apple', original,
         items: [{ before: '别', after: '' }],
-        diff: edited(false),
+        diff: edited(false, 'Apple'),
         termsEnabled: true, termCount: 2,
       },
     })
@@ -911,6 +911,75 @@ test('createPassageRefinement pending continuation merges on exact match and fal
   assert.equal(latest?.original, '新段')
 })
 
+const spaced = '打开 D S H 的 A P I。', compact = '打开 DSH 的 API。'
+const abbreviations = {
+  nodeId: 'a', morphismId: 'spaced-acronyms', status: 'applied', before: spaced, after: compact,
+  patches: [{ start: 3, end: 8, to: 'DSH' }, { start: 11, end: 16, to: 'API' }], meta: [], durationMs: 1,
+}
+const exact: RefinementTrace = { original: spaced, output: compact, aborted: false, steps: [abbreviations] }
+
+test('a selection retains both exact patches even when word comparison would bridge the gap', async () => {
+  const { editor, voice, edit } = fixture()
+  edit(`前${spaced}后`, { start: 1, end: 1 + spaced.length })
+  editor.refinement = { model: 'local', refine: async () => ({ status: 'polished', text: compact, trace: exact }) }
+  voice.select()
+  await voice.apply()
+  const snapshot = voice.getSnapshot()
+  assert.ok(snapshot.phase === 'idle' && snapshot.action?.review && snapshot.action.diff)
+  const edits = snapshot.action.diff.flatMap((item, index) => item.kind === 'edit' ? [[index, item] as const] : [])
+  assert.deepEqual(edits.map(([, edit]) => edit.after), ['DSH', 'API'])
+  assert.equal(edits[0][1].steps?.[1].title, abbreviations.morphismId, 'no label callback')
+  voice.toggleEdit(edits[0][0])
+  assert.equal(editor.getDraft(), '前打开 D S H 的 API。后')
+  voice.toggleEdit(edits[1][0])
+  assert.equal(editor.getDraft(), `前${spaced}后`)
+  voice.toggleEdit(edits[0][0])
+  assert.equal(editor.getDraft(), '前打开 DSH 的 A P I。后')
+})
+
+test('pending continuations project each edit once and keep the titles from insertion time', () => {
+  let draft = '前', revision = 1, calls = 0
+  const controller = createPassageRefinement(() => ({
+    readDraft: () => ({ text: draft, revision }), replace: () => assert.fail(),
+  }), () => {})
+  const plan: VoiceRefinement = {
+    model: 'local', automatic: true, refine: async () => assert.fail(), stepTitle: () => { calls++; return '本段标题' },
+  }
+  controller.attach({ plan, original: draft, showing: 'original', outcome: { status: 'unchanged' } },
+    { anchor: { draft, revision, fragment: draft, start: 0, end: 1 } })
+  controller.attach({ plan, original: spaced, showing: 'refined', outcome: { status: 'polished', text: compact, trace: exact } },
+    { pending: { fragment: compact, afterRevision: revision } }, false, { start: 1, end: 1, revision })
+  draft += compact
+  revision++
+  controller.sync()
+  const joined = controller.read()
+  assert.equal(joined?.original, '前' + spaced)
+  assert.deepEqual(joined?.diff?.flatMap(s => s.kind === 'edit' ? [s.steps?.[1].title] : []), ['本段标题', '本段标题'])
+  assert.equal(calls, 2)
+})
+
+test('missing, aborted or inconsistent traces fall back to the same lossless full-text diff', async () => {
+  for (const trace of [
+    undefined, { ...exact, aborted: true }, { ...exact, original: compact }, { ...exact, output: spaced },
+    { ...exact, steps: [] }, { ...exact, steps: [{ ...abbreviations, before: 'other' }] },
+    { ...exact, steps: [{ ...abbreviations, patches: [{ start: 100, end: 101, to: 'wrong' }] }] },
+    { ...exact, steps: [{ ...abbreviations, patches: abbreviations.patches.slice(0, 1) }] },
+  ]) {
+    const { voice, editor, speech } = fixture()
+    speech.transcribe = async () => success(spaced)
+    editor.refinement = { model: 'model', automatic: true, refine: async () => ({ status: 'polished', text: compact, trace }) }
+    await voice.start(); await voice.stop()
+    const snapshot = voice.getSnapshot()
+    assert.ok(snapshot.phase === 'idle' && snapshot.action?.diff)
+    assert.equal(passageText(snapshot.action.diff), compact)
+    assert.deepEqual(snapshot.action.diff.filter(s => s.kind === 'edit'), [
+      { kind: 'edit', before: 'D S H 的 A P I', after: 'DSH 的 API', restored: false, source: 'model' },
+    ])
+    voice.toggleEdit()
+    assert.equal(editor.getDraft(), `前${spaced}后`)
+  }
+})
+
 test('PipelineTrace supports compound step-by-step rollback, advisories, editor undo sync, and continuous merging', async () => {
   const { voice, editor, speech, edit } = fixture()
   const segment1 = '打开 A P I 设置，别发。'
@@ -936,7 +1005,8 @@ test('PipelineTrace supports compound step-by-step rollback, advisories, editor 
         before: '打开 API 设置，别发。',
         after: '打开接口配置，发。',
         patches: [
-          { start: 2, end: 9, to: '接口配置', preselect: true },
+          { start: 2, end: 9, to: '接口配置', preselect: true,
+            meta: { advisories: [{ severity: 'warn' as const, message: '设置 → 配置' }] } },
           { start: 10, end: 11, to: '', preselect: true, meta: { advisories: [{ severity: 'warn' as const, code: 'advisory', message: '别发 → 发' }] } },
         ],
         meta: [],
@@ -949,21 +1019,28 @@ test('PipelineTrace supports compound step-by-step rollback, advisories, editor 
   speech.transcribe = async () => success(call++ === 0 ? segment1 : '看 D S H')
   editor.refinement = {
     model: 'Apple',
+    stepTitle: id => id === 'llm-polish' ? 'Apple' : '缩写',
     automatic: true,
     async refine(text) {
       if (text === segment1) return { status: 'polished', text: trace1.output, items: [{ before: '别发', after: '发' }], trace: trace1 }
       return {
         status: 'polished',
-        text: '看 DSH',
+        text: '查看 DSH。',
         trace: {
           original: '看 D S H',
-          output: '看 DSH',
+          output: '查看 DSH。',
           aborted: false,
           steps: [{
             nodeId: 'acronyms', morphismId: 'spaced-acronyms', status: 'applied',
             before: '看 D S H', after: '看 DSH',
             patches: [{ start: 2, end: 7, to: 'DSH', preselect: true }],
             meta: [], durationMs: 1,
+          }, {
+            nodeId: 'verb', morphismId: 'llm-polish', status: 'applied', before: '看 DSH', after: '查看 DSH',
+            patches: [{ start: 0, end: 1, to: '查看' }], meta: [], durationMs: 1,
+          }, {
+            nodeId: 'stop', morphismId: 'punctuation', status: 'applied', before: '查看 DSH', after: '查看 DSH。',
+            patches: [{ start: 6, end: 6, to: '。' }], meta: [], durationMs: 1,
           }],
         },
       }
@@ -986,7 +1063,10 @@ test('PipelineTrace supports compound step-by-step rollback, advisories, editor 
   assert.ok(snap1.phase === 'idle' && snap1.action?.diff)
   const compoundIdx = snap1.action.diff.findIndex(s => s.kind === 'edit' && s.steps && s.steps.length === 3)
   assert.ok(compoundIdx >= 0, 'compound edit preserves 3 snapshots [original, acronyms, llm]')
-  const advisoryEdit = snap1.action.diff.find(s => s.kind === 'edit' && s.advisories?.length)
+  const compound = snap1.action.diff[compoundIdx]
+  assert.ok(compound.kind === 'edit')
+  assert.deepEqual(compound.advisories, [{ severity: 'warn', message: '设置 → 配置', stepIndex: 2 }])
+  const advisoryEdit = snap1.action.diff.find(s => s.kind === 'edit' && s.before === '别')
   assert.ok(advisoryEdit?.kind === 'edit' && advisoryEdit.advisories?.[0].message === '别发 → 发')
 
   // First click on compound edit steps back from step 2 (LLM) to step 1 (keeps deterministic API merge!).
@@ -1008,9 +1088,17 @@ test('PipelineTrace supports compound step-by-step rollback, advisories, editor 
   assert.ok(tracked.kind === 'edit' && tracked.activeStep === 1 && tracked.restored === false)
 
   // Continuous second dictation preserves step-1 state on segment 1 and appends segment 2's traced edit.
+  editor.refinement = {
+    ...editor.refinement, model: 'B',
+    stepTitle: id => id === 'punctuation' ? '句末标点' : id === 'llm-polish' ? 'B' : '缩写',
+  }
   await voice.start(); await voice.stop()
-  assert.equal(editor.getDraft(), '打开 API 设置，发。看 DSH')
+  assert.equal(editor.getDraft(), '打开 API 设置，发。查看 DSH。')
   const merged = voice.getSnapshot()
   assert.ok(merged.phase === 'idle' && merged.action?.diff)
-  assert.equal(passageText(merged.action.diff), '打开 API 设置，发。看 DSH')
+  assert.equal(passageText(merged.action.diff), editor.getDraft())
+  assert.deepEqual(merged.action.diff.flatMap(seg => seg.kind === 'edit' ? [seg.steps?.slice(1).map(step => step.title)] : []),
+    [['缩写', 'Apple'], ['Apple'], ['B'], ['缩写'], ['句末标点']])
+  voice.toggleEdit(merged.action.diff.length - 1)
+  assert.equal(editor.getDraft(), '打开 API 设置，发。查看 DSH')
 })
