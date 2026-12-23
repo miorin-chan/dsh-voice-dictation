@@ -307,7 +307,7 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
     messages: Readonly<RefinementMessages>
     disabled?: boolean
   }) {
-    const { kind, model, diff, review: open, items, termsEnabled, termCount } = action
+    const { kind, model, diff, review: open, items, termsEnabled, termCount, notice } = action
     const busy = kind === 'busy'
     const settled = kind === 'unchanged' || kind === 'stale'
     const message = kind === 'timeout' ? m.refineTimeout : kind === 'failed' ? m.refineFailed
@@ -316,9 +316,10 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
       : kind === 'selection' ? m.refineSelection : [message, m.refine].filter(Boolean).join(' · ')
     const warnings = kind === 'undo' && !open ? items : []
     const hasAdvisories = kind === 'undo' && !open && Boolean(diff?.some(seg => seg.kind === 'edit' && !seg.restored && seg.advisories?.some(a => a.severity === 'warn')))
-    const summary = open ? m.done : [
+    const heading = open ? m.done : [
       title, model, termCount && `${m.termsIncluded} ${termCount}`, !diff && !settled && termsEnabled && m.terms, (warnings.length || hasAdvisories) && m.warning,
     ].filter(Boolean).join(' · ')
+    const summary = notice ? `${heading}\n${notice}` : heading
     const hint = [summary, ...warnings.map(({ before, after }) => `${before || '∅'} → ${after || '∅'}`)].join('\n')
     const label = [summary, ...warnings.map(({ before, after }) => `${m.before} ${before || '∅'} · ${m.after} ${after || '∅'}`)].join(' · ')
     const history = kind === 'redo' ? 'redo' : 'undo'
@@ -337,7 +338,7 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
           {busy ? <StateDot state="ongoing" /> : <span style={{ position: 'relative', display: 'flex' }}>
             {open || kind === 'unchanged' ? <Check size={18} /> : diff ? <Compare />
               : message && !settled ? <Retry size={18} /> : <Refine size={18} />}
-            {(warnings.length > 0 || hasAdvisories || kind === 'stale') && <span data-voice-warning="" style={dot} />}
+            {(notice || warnings.length > 0 || hasAdvisories || kind === 'stale') && <span data-voice-warning="" style={dot} />}
           </span>}
           {busy && m.keep}
         </Button>

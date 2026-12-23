@@ -43,9 +43,15 @@ export interface RefinementTrace {
   readonly aborted: boolean
 }
 
+interface RefinementDetails {
+  readonly termCount?: number
+  /** Localized by the provider and displayed independently of any text changes. */
+  readonly notice?: string
+}
+
 export type RefinementOutcome =
-  | { readonly status: 'polished'; readonly text: string; readonly items?: readonly DictationDifference[]; readonly termCount?: number; readonly trace?: RefinementTrace }
-  | { readonly status: 'unchanged'; readonly termCount?: number }
+  | (RefinementDetails & { readonly status: 'polished'; readonly text: string; readonly items?: readonly DictationDifference[]; readonly trace?: RefinementTrace })
+  | (RefinementDetails & { readonly status: 'unchanged' })
   | { readonly status: 'timeout' | 'failed' | 'stale' | 'cancelled' }
 
 /** A consumer supplies this only when text processing is enabled. No audio or draft context is sent. */
@@ -63,7 +69,7 @@ export interface VoiceRefinement {
  */
 export type RefinementActionKind = 'refine' | 'selection' | 'busy' | 'undo' | 'redo' | 'timeout' | 'failed' | 'unchanged' | 'stale'
 
-export interface DictationAction {
+export interface DictationAction extends RefinementDetails {
   readonly kind: RefinementActionKind
   readonly model: string
   readonly original: string
@@ -73,7 +79,6 @@ export interface DictationAction {
   /** Present while the user goes through the edits. It holds the draft around the passage. */
   readonly review?: { readonly head: string; readonly tail: string }
   readonly termsEnabled?: boolean
-  readonly termCount?: number
 }
 
 export interface PassageAnchor {
@@ -206,6 +211,15 @@ function diffFromOutcome(
   return segments.length ? segments : diffPassage(original, outcome.text, restored)
 }
 
+function details(outcome?: RefinementOutcome): RefinementDetails {
+  if (outcome?.status !== 'polished' && outcome?.status !== 'unchanged') return {}
+  const { termCount, notice } = outcome
+  return {
+    ...(termCount !== undefined ? { termCount } : {}),
+    ...(typeof notice === 'string' && notice.trim() ? { notice: notice.trim() } : {}),
+  }
+}
+
 /** Normalize model output, abort races, blank text and no-op edits into a single outcome union. */
 export async function runRefinement(
   provider: VoiceRefinement,
@@ -226,16 +240,15 @@ export async function runRefinement(
   try { result = await Promise.race([call, cancelled]) }
   finally { if (onAbort) signal.removeEventListener('abort', onAbort) }
   if (signal.aborted) return { status: 'cancelled' }
-  const terms = 'termCount' in result && result.termCount !== undefined ? { termCount: result.termCount } : {}
   if (result.status === 'polished') {
     if (typeof result.text !== 'string' || !result.text.trim()) return { status: 'failed' }
-    if (result.text === original) return { status: 'unchanged', ...terms }
+    if (result.text === original) return { status: 'unchanged', ...details(result) }
     const items = Array.isArray(result.items)
       ? result.items.filter(pair => typeof pair?.before === 'string' && typeof pair.after === 'string') : []
     const trace = validTrace(result.trace) ? result.trace : undefined
-    return { status: 'polished', text: result.text, items, ...terms, ...(trace ? { trace } : {}) }
+    return { status: 'polished', text: result.text, items, ...details(result), ...(trace ? { trace } : {}) }
   }
-  return result.status === 'unchanged' ? { status: 'unchanged', ...terms } : { status: result.status }
+  return result.status === 'unchanged' ? { status: 'unchanged', ...details(result) } : { status: result.status }
 }
 
 /** Shared pre-insert auto-refinement step: runs once in auto mode, or passes original straight through in manual mode. */
@@ -338,21 +351,21 @@ function mergePrepared(previous: PassageEntry, prepared: PreparedPassage, separa
   const rightDiff: PassageDiff = prepared.outcome?.status === 'polished'
     ? diffFromOutcome(prepared.original, prepared.outcome, prepared.showing === 'original')
     : [{ kind: 'same', text: prepared.original }]
-  const termCount = maxCount(
-    previous.outcome && 'termCount' in previous.outcome ? previous.outcome.termCount : undefined,
-    prepared.outcome && 'termCount' in prepared.outcome ? prepared.outcome.termCount : undefined,
-  )
-  const terms = termCount !== undefined ? { termCount } : {}
+  const left = details(previous.outcome), right = details(prepared.outcome)
+  const termCount = maxCount(left.termCount, right.termCount)
+  const notices = [left.notice, right.notice].flatMap(text => text?.split('\n') ?? [])
+  const notice = [...new Set(notices)].join('\n')
+  const merged = { ...(termCount !== undefined ? { termCount } : {}), ...(notice ? { notice } : {}) }
   const original = previous.original + separator + prepared.original
   if (!previous.diff && prepared.outcome?.status === 'unchanged') {
-    return { original, outcome: { status: 'unchanged', ...terms } }
+    return { original, outcome: { status: 'unchanged', ...merged } }
   }
   const diff = concatDiff(leftDiff, separator, rightDiff)
   const items = [
     ...previous.outcome?.status === 'polished' ? previous.outcome.items ?? [] : [],
     ...prepared.outcome?.status === 'polished' ? prepared.outcome.items ?? [] : [],
   ]
-  return { original, diff, outcome: { status: 'polished', text: passageText(restoreAll(diff, false)), items, ...terms } }
+  return { original, diff, outcome: { status: 'polished', text: passageText(restoreAll(diff, false)), items, ...merged } }
 }
 
 function mergeAnchored(previous: PassageEntry & { readonly anchor: PassageAnchor }, prepared: PreparedPassage, anchor: PassageAnchor) {
@@ -387,7 +400,6 @@ function mergePending(previous: PassageEntry & { readonly anchor: PassageAnchor 
 
 function toAction({ plan, original, outcome, diff, pending, selected, anchor, reviewing }: PassageEntry): DictationAction {
   const items = outcome?.status === 'polished' ? outcome.items ?? [] : []
-  const termCount = outcome && 'termCount' in outcome ? outcome.termCount : undefined
   const kind: RefinementActionKind = pending ? 'busy'
     : diff ? (isRestored(diff) ? 'redo' : 'undo')
     : outcome?.status === 'timeout' || outcome?.status === 'failed'
@@ -398,7 +410,7 @@ function toAction({ plan, original, outcome, diff, pending, selected, anchor, re
     ...(diff ? { diff } : {}),
     ...(diff && anchor && reviewing ? { review: { head: anchor.draft.slice(0, anchor.start), tail: anchor.draft.slice(anchor.end) } } : {}),
     ...(plan.termsEnabled !== undefined ? { termsEnabled: plan.termsEnabled } : {}),
-    ...(termCount !== undefined ? { termCount } : {}),
+    ...details(outcome),
   }
 }
 

@@ -112,6 +112,10 @@ The plugin handles consent, model, revision, term references and timeouts.
 `refine(text, signal, trigger)` receives `auto` once or `manual` on demand
 and returns a structured `RefinementOutcome` (`polished`, `unchanged`, `timeout`,
 `failed`, `stale`, or `cancelled`) with optional `items` and `termCount`.
+For `polished` and `unchanged`, the provider can supply a short localized `notice`.
+The result button shows a dot and includes the notice in its tooltip and accessible label, even during review.
+Custom editors can read `action.notice`.
+Consecutive automatic dictations keep distinct notice lines in order.
 Timeout and failure are shown distinctly and can be retried manually,
 while `unchanged` and `stale` only report the outcome.
 A manual refinement opens a comparison over the text field itself, with every change marked.

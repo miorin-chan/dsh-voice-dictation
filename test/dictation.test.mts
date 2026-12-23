@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  createPassageRefinement, createVoiceDictation, insertTranscript, passageText, RecordingError, VoiceRuntime,
+  createPassageRefinement, createVoiceDictation, insertTranscript, passageText, preparePassage, RecordingError, VoiceRuntime,
   type DictationAction, type DictationEditor, type RefinementOutcome, type SpeechRemote, type SpeechRequest,
   type SpeechTranscript, type VoiceDictation, type VoiceRefinement,
 } from '../dist/index.js'
@@ -744,6 +744,34 @@ test('manual consecutive Latin dictations include automatic boundary spaces when
   assert.equal(editor.getDraft(), 'um hello uh world tail')
 })
 
+test('notices survive no-op normalization and pending continuations and end with their passage', async () => {
+  const first = '未能读取本地设置', second = '部分步骤已跳过'
+  let draft = '', revision = 0
+  const controller = createPassageRefinement(() => ({
+    readDraft: () => ({ text: draft, revision }), replace: () => assert.fail('no manual edit expected'),
+  }), () => {})
+  const append = async (outcome: RefinementOutcome, join = true) => {
+    const plan = { model: 'test', automatic: true, refine: async () => outcome }
+    const { prepared, text } = await preparePassage(plan, '甲', new AbortController().signal)
+    const point = { start: draft.length, end: draft.length, revision }
+    controller.attach(prepared, { pending: { fragment: text, afterRevision: revision } }, false, join ? point : undefined)
+    draft += text
+    revision++
+    controller.sync()
+    return controller.read()
+  }
+  const same = await append({ status: 'polished', text: '甲', notice: first })
+  assert.equal(same?.kind, 'unchanged')
+  assert.equal(same?.notice, first)
+  assert.equal((await append({ status: 'unchanged' }))?.notice, first)
+  assert.equal((await append({ status: 'unchanged', notice: second }))?.notice, `${first}\n${second}`)
+  const changed = await append({ status: 'polished', text: '乙', notice: first })
+  assert.equal(changed?.kind, 'undo')
+  assert.equal(changed?.notice, `${first}\n${second}`)
+  assert.equal(draft, '甲甲甲乙')
+  assert.equal((await append({ status: 'unchanged', notice: '  ' }, false))?.notice, undefined)
+})
+
 test('auto consecutive dictations refine incrementally and stitch diffs while keeping prior toggles', async () => {
   const { editor, voice, speech, edit } = fixture()
   const spoken = ['嗯第一段', '不变段', '先别发']
@@ -755,8 +783,8 @@ test('auto consecutive dictations refine incrementally and stitch diffs while ke
       assert.equal(trigger, 'auto')
       sent.push(text)
       if (text === '嗯第一段') return { status: 'polished', text: '第一段', items: [{ before: '嗯', after: '' }], termCount: 1 }
-      if (text === '不变段') return { status: 'unchanged', termCount: 0 }
-      return { status: 'polished', text: '先发', items: [{ before: '别', after: '' }], termCount: 2 }
+      if (text === '不变段') return { status: 'unchanged', termCount: 0, notice: '部分步骤已跳过' }
+      return { status: 'polished', text: '先发', items: [{ before: '别', after: '' }], termCount: 2, notice: '仅处理了正文' }
     },
   }
   let caret = { start: 0, end: 0 }
@@ -783,6 +811,7 @@ test('auto consecutive dictations refine incrementally and stitch diffs while ke
   assert.equal(snap.action.original, '嗯第一段不变段先别发')
   assert.deepEqual(snap.action.items, [{ before: '嗯', after: '' }, { before: '别', after: '' }])
   assert.equal(snap.action.termCount, 2)
+  assert.equal(snap.action.notice, '部分步骤已跳过\n仅处理了正文')
   // First segment stayed restored while third segment is refined; whole-passage toggle reverts both.
   assert.deepEqual(snap.action.diff!.filter(s => s.kind === 'edit').map(s => [s.before, s.restored]), [['嗯', true], ['别', false]])
   voice.toggleEdit()

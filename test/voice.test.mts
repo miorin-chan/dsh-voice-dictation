@@ -149,6 +149,36 @@ test('compiled entries stay self-contained and only React UI declarations use Re
   }
 })
 
+test('refinement notices use the existing button, tooltip and accessible status with or without edits', () => {
+  interface Node { props: Record<string, unknown>; children: Node[] }
+  const { RefinementControls } = createRefinementControls({
+    createElement: (_: unknown, props: unknown, ...children: unknown[]) => ({ props: props ?? {}, children }),
+  } as never, {} as never, child => child as never)
+  const notice = 'Une étape a été ignorée.'
+  const messages = refinementMessages('fr')
+  for (const kind of ['unchanged', 'undo', 'redo'] as const) {
+    for (const show of [true, false]) {
+      const tree = RefinementControls({
+        action: {
+          kind, model: 'test', original: 'A', items: [], notice: show ? notice : undefined,
+          diff: kind === 'unchanged' ? undefined : [{ kind: 'edit', before: 'A', after: 'B', restored: kind === 'redo' }],
+          review: kind === 'redo' ? { head: '', tail: '' } : undefined,
+        },
+        apply() {}, toggle() {}, review() {}, editor: () => null, messages,
+      }) as unknown as Node
+      const [, tooltip, status] = tree.children
+      const [button] = tooltip.children
+      const [icon] = button.children
+      assert.equal(tooltip.props.openOnClick, kind === 'unchanged')
+      assert.equal(status.props.role, 'status')
+      for (const label of [tooltip.props.label, button.props['aria-label'], status.children[0]]) {
+        assert.equal(String(label).includes(notice), show)
+      }
+      assert.equal(icon.children.some(child => child && child.props['data-voice-warning'] === ''), show)
+    }
+  }
+})
+
 test('RefinementReview mirrors editor geometry, overflow, wrapping and DSH file-diff tokens', t => {
   interface VNode { type: unknown; props: Record<string, unknown>; children: unknown[] }
   const layout: (() => void | (() => void))[] = []

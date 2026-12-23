@@ -83,6 +83,9 @@ return <VoiceControls voice={voice} />
 `refine(text, signal, trigger)` 首次自动处理传 `auto`，手动处理传 `manual`，
 返回结构化的 `RefinementOutcome`（`polished`、`unchanged`、`timeout`、`failed`、
 `stale` 或 `cancelled`，附带可选 `items` 与 `termCount`）。
+`polished` 和 `unchanged` 可附带由润色方本地化的简短 `notice`。
+结果按钮用圆点提醒，在悬浮提示和无障碍标签中显示内容，对照展开后仍可查看。
+自建编辑器可读取 `action.notice`。连续自动听写按出现顺序合并提示，相同内容只显示一行。
 超时与失败会分别提示并支持手动重试，未改动或设置过期只说明结果。
 手动润色后在文本框原位展开对照，点击改动可逐处切换，也可在工具栏切换整段。
 文本框始终保存所显示的文字并保持焦点，继续键入、按 Esc 或点对勾后恢复原样。
