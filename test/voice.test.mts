@@ -285,3 +285,50 @@ test('VoiceTrigger renders refinement controls to the left of the microphone tri
   assert.equal(typeof (tree.children[0] as VNode).type, 'function', 'RefinementControls comes first')
   assert.equal((tree.children[1] as VNode).type, 'Tooltip', 'microphone trigger stays rightmost')
 })
+
+test('the activity row takes focus through the host helper, which keeps automatic focus free of a ring', () => {
+  const layout: (() => void)[] = []
+  const stubReact = {
+    Fragment: Symbol('Fragment'),
+    useLayoutEffect: (setup: () => void) => { layout.push(setup) },
+    createElement: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => ({ type, props, children }),
+  }
+  const focusOn = (active: 'editor' | 'elsewhere' | 'body', phase: string, helper: boolean) => {
+    const calls: unknown[][] = []
+    const stop = { focus: (options: unknown) => { calls.push(['plain', options]) } }
+    const editor = {}, body = {}
+    const ownerDocument = { body, activeElement: { editor, elsewhere: {}, body }[active] }
+    const row = { ownerDocument, contains: () => false, querySelector: () => stop }
+    const { VoiceActivity } = createVoiceControls(stubReact as never, {
+      ...helper && { focusWithoutRing: (element: unknown, options: unknown) => {
+        assert.equal(element, stop)
+        calls.push(['ringless', options])
+      } },
+    } as never, child => child as never)
+    layout.length = 0
+    VoiceActivity({ voice: {
+      available: true, disabled: false, busy: true, state: { phase }, messages: voiceMessages('en'),
+      rowRef: { current: row }, editorRef: { current: editor },
+    } as never })
+    layout[0]()
+    return calls
+  }
+  const options = { preventScroll: true }
+  assert.deepEqual(focusOn('editor', 'requesting', true), [['ringless', options]])
+  assert.deepEqual(focusOn('body', 'recording', true), [['ringless', options]])
+  assert.deepEqual(focusOn('body', 'recording', false), [['plain', options]], 'hosts without the helper still move focus')
+  assert.deepEqual(focusOn('editor', 'recording', true), [], 'a deliberate move back to the editor is respected')
+  assert.deepEqual(focusOn('elsewhere', 'requesting', true), [])
+})
+
+test('full-round shapes opt out of the smooth corners the host theme gives every element', async () => {
+  const unpaired = (source: string) => (source.match(/\{[^{}]*borderRadius: '(?:50%|9+px)'[^{}]*\}/g) ?? [])
+    .filter(style => !style.includes("cornerShape: 'round'"))
+  assert.equal(unpaired("{ width: 32, borderRadius: '50%' }").length, 1)
+  assert.equal(unpaired("{ borderRadius: '50%', cornerShape: 'round' }").length, 0)
+  for (const name of ['react.js', 'refinement-react.js']) {
+    const source = await readFile(new URL(`../dist/${name}`, import.meta.url), 'utf8')
+    assert.match(source, /borderRadius: '50%'/, name)
+    assert.deepEqual(unpaired(source), [], name)
+  }
+})

@@ -17,6 +17,8 @@ export interface VoicePrimitives extends RefinementPrimitives {
   IconStopFillRegular: Icon
   IconWarningTriangleOutlineRegular?: Icon
   isBehindModal?(element: HTMLElement | null): boolean
+  /** Moves focus without an outline until keyboard navigation. */
+  focusWithoutRing?(element: HTMLElement, options?: FocusOptions): void
   observeComposition?(document: Document): { guards(event: KeyboardEvent): boolean; dispose(): void }
 }
 
@@ -48,7 +50,7 @@ export interface VoiceView extends VoiceDictation {
 
 const unavailable = new VoiceRuntime()
 const compact: RefinementButtonStyle = { flex: 'none', width: 28, padding: 0 }
-const round: RefinementButtonStyle = { flex: 'none', width: 32, height: 32, padding: 0, borderRadius: '50%', background: 'var(--dsw-specific-selector)' }
+const round: RefinementButtonStyle = { flex: 'none', width: 32, height: 32, padding: 0, borderRadius: '50%', cornerShape: 'round', background: 'var(--dsw-specific-selector)' }
 const secondary = { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' }
 const preserveSelection = (event: { preventDefault(): void }) => event.preventDefault()
 
@@ -60,6 +62,9 @@ export function createVoiceControls(React: VoiceReact, ui: VoicePrimitives, crea
     IconMicrophoneOutlineRegular: Mic,
     IconStopFillRegular: Stop,
     IconRefreshOutlineRegular: Retry,
+    // The host hides pointer focus with a transparent outline colour, but Chromium still paints the dark
+    // contrast edge of an `auto` outline. Its helper removes the outline instead.
+    focusWithoutRing = (element: HTMLElement, options?: FocusOptions) => element.focus(options),
   } = ui
   const { RefinementActivityRow, RefinementControls } = createRefinementControls(React, ui, createPortal)
 
@@ -96,7 +101,7 @@ export function createVoiceControls(React: VoiceReact, ui: VoicePrimitives, crea
       restore.current = null
       if (requested !== voice || !available || ui.isBehindModal?.(triggerRef.current)) return
       if (latest.current.onCancel) latest.current.onCancel()
-      else triggerRef.current?.focus({ preventScroll: true })
+      else if (triggerRef.current) focusWithoutRing(triggerRef.current, { preventScroll: true })
     }, [voice, expanded, available])
     const cancel = React.useCallback(() => {
       restore.current = voice
@@ -220,7 +225,7 @@ export function createVoiceControls(React: VoiceReact, ui: VoicePrimitives, crea
       if (!fromEditor && doc.activeElement !== doc.body && !row.contains(doc.activeElement)) return
       const target = row.querySelector<HTMLButtonElement>('button:not(:disabled):not([data-voice-action="cancel"])')
         ?? row.querySelector('button')
-      target?.focus({ preventScroll: true })
+      if (target) focusWithoutRing(target, { preventScroll: true })
     }, [state.phase, rowRef, voice.editorRef])
     if (state.phase === 'idle' || !voice.available) return null
     if (state.phase === 'refining') {

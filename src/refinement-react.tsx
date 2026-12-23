@@ -13,6 +13,7 @@ export interface RefinementButtonStyle {
   readonly height?: number
   readonly padding?: number
   readonly borderRadius?: string
+  readonly cornerShape?: 'round'
   readonly background?: string
 }
 
@@ -68,7 +69,8 @@ const bubble: CSSProperties = {
   background: 'var(--dsw-alias-bg-layer-2)', boxShadow: 'var(--dsw-elevation-prominent)',
 }
 const dot: CSSProperties = {
-  position: 'absolute', top: -2, right: -3, width: 6, height: 6, borderRadius: '50%', background: 'var(--dsw-alias-state-warn-primary)',
+  position: 'absolute', top: -2, right: -3, width: 6, height: 6, borderRadius: '50%', cornerShape: 'round',
+  background: 'var(--dsw-alias-state-warn-primary)',
 }
 const compact: RefinementButtonStyle = { flex: 'none', width: 28, padding: 0 }
 const flexNone: RefinementButtonStyle = { flex: 'none' }
