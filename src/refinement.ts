@@ -1,7 +1,7 @@
 import { locateExact } from '@miorin/draft-match'
 import { applyPatches, buildReviewState, type PipelineTrace } from '@miorin/text-morphisms/core'
 import {
-  concatDiff, diffPassage, isRestored, passageText, restoreAll, setEditStep, toggleEdit,
+  concatDiff, diffPassage, isRestored, passageText, rebaseDiff, restoreAll, setEditStep, toggleEdit,
   type PassageDiff, type PassageEditAdvisory, type PassageSegment,
 } from './passage-diff.js'
 
@@ -313,6 +313,87 @@ export function reanchorPassage(anchor: PassageAnchor, draft: DraftSnapshot): Pa
   return { draft: draft.text, fragment: anchor.fragment, start: next.start, end: next.end, revision: draft.revision }
 }
 
+/** Keep the length of a manual edit local enough that untouched blocks remain trustworthy. */
+const MAX_LOCAL_EDIT = 32
+
+function codePointBoundary(text: string, index: number) {
+  return !/[\uDC00-\uDFFF]/.test(text.charAt(index))
+}
+
+interface ExternalChange {
+  readonly oldStart: number
+  readonly oldEnd: number
+  readonly newStart: number
+  readonly newEnd: number
+}
+
+/** One contiguous snapshot change, or undefined when repeats make its location ambiguous. */
+function externalChange(before: string, after: string): ExternalChange | undefined {
+  if (before === after) return
+  const shorter = Math.min(before.length, after.length)
+  let prefix = 0, suffix = 0
+  while (prefix < shorter && before[prefix] === after[prefix]) prefix++
+  while (suffix < shorter && before[before.length - 1 - suffix] === after[after.length - 1 - suffix]) suffix++
+  while (prefix > 0 && (!codePointBoundary(before, prefix) || !codePointBoundary(after, prefix))) prefix--
+  while (suffix > 0 && (!codePointBoundary(before, before.length - suffix)
+    || !codePointBoundary(after, after.length - suffix))) suffix--
+  // Repeats leave more than one possible location for the change. Do not
+  // choose an occurrence or carry review state through an ambiguous edit.
+  if (prefix + suffix > shorter) return
+  return {
+    oldStart: prefix, oldEnd: before.length - suffix,
+    newStart: prefix, newEnd: after.length - suffix,
+  }
+}
+
+function localChangeLength(before: string, after: string, change: ExternalChange) {
+  return Math.max(
+    Array.from(before.slice(change.oldStart, change.oldEnd)).length,
+    Array.from(after.slice(change.newStart, change.newEnd)).length,
+  )
+}
+
+function rebasePassage(anchor: PassageAnchor, diff: PassageDiff, draft: DraftSnapshot, change: ExternalChange) {
+  if (localChangeLength(anchor.draft, draft.text, change) > MAX_LOCAL_EDIT) return
+  const { start, end } = anchor
+  const delta = draft.text.length - anchor.draft.length
+  const oldEmpty = change.oldStart === change.oldEnd
+  const outside = (nextStart: number, nextEnd: number) => {
+    const text = passageText(diff)
+    if (draft.text.slice(nextStart, nextEnd) !== text) return
+    return {
+      diff,
+      anchor: { draft: draft.text, fragment: text, start: nextStart, end: nextEnd, revision: draft.revision },
+    }
+  }
+  let nextStart: number, nextEnd: number
+  if (oldEmpty) {
+    if (change.oldStart <= start || change.oldStart >= end) {
+      const shift = change.oldStart <= start ? delta : 0
+      return outside(start + shift, end + shift)
+    }
+    nextStart = start
+    nextEnd = end + delta
+  } else if (change.oldEnd <= start) {
+    return outside(start + delta, end + delta)
+  } else if (change.oldStart >= end) {
+    return outside(start, end)
+  } else if (change.oldStart >= start && change.oldEnd <= end) {
+    nextStart = start
+    nextEnd = end + delta
+  } else return
+  const localStart = change.oldStart - start, localEnd = change.oldEnd - start
+  const replacement = draft.text.slice(change.newStart, change.newEnd)
+  const nextDiff = rebaseDiff(diff, localStart, localEnd, replacement)
+  if (!nextDiff || !nextDiff.some(segment => segment.kind === 'edit')) return
+  const fragment = passageText(nextDiff)
+  if (fragment !== draft.text.slice(nextStart, nextEnd)) return
+  return {
+    diff: nextDiff,
+    anchor: { draft: draft.text, fragment, start: nextStart, end: nextEnd, revision: draft.revision },
+  }
+}
+
 /** Recognize one switch back or forth (including intermediate pipeline steps), as after an editor undo. */
 function traceSwitch({ anchor, diff }: PassageEntry, draft: DraftSnapshot) {
   if (!anchor || !diff) return
@@ -516,6 +597,13 @@ export function createPassageRefinement(
     let next: PassageAnchor | undefined
     const typed = !entry.pendingAnchor && entry.anchor?.draft !== draft.text
     const traced = typed ? traceSwitch(entry, draft) : undefined
+    const change = typed && entry.anchor && entry.diff ? externalChange(entry.anchor.draft, draft.text) : undefined
+    const ambiguous = !!typed && !!entry.anchor && !!entry.diff && !change
+    const rebased = !traced && change && entry.anchor && entry.diff
+      ? rebasePassage(entry.anchor, entry.diff, draft, change) : undefined
+    const local = !!change && !!entry.anchor && (change.oldStart === change.oldEnd
+      ? entry.anchor.start < change.oldStart && change.oldStart < entry.anchor.end
+      : change.oldStart < entry.anchor.end && change.oldEnd > entry.anchor.start)
     if (entry.pendingAnchor) {
       if (draft.revision === entry.pendingAnchor.afterRevision) return
       const { expected, fragment, continuation } = entry.pendingAnchor
@@ -531,6 +619,10 @@ export function createPassageRefinement(
       }
     } else if (traced) {
       next = traced.anchor
+    } else if (rebased) {
+      next = rebased.anchor
+    } else if (ambiguous || local) {
+      return
     } else if (entry.anchor) {
       next = reanchorPassage(entry.anchor, draft)
     }
@@ -540,8 +632,11 @@ export function createPassageRefinement(
     entry.anchor = next
     entry.pendingAnchor = undefined
     if (traced) entry.diff = traced.diff
-    // Typing around the passage means the user is done reviewing.
-    else if (typed) entry.reviewing = false
+    else {
+      if (rebased) entry.diff = rebased.diff
+      // Typing around the passage means the user is done reviewing.
+      if (typed) entry.reviewing = false
+    }
     return range
   }
 

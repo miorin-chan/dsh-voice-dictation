@@ -127,6 +127,9 @@ Click a change to switch only those words, or switch the whole passage from the 
 The field always holds the text shown, keeps focus and returns on typing, Escape or the check button.
 It needs a positioned ancestor. Selecting text in the field also offers refinement.
 The selection is sent only on click.
+After closing the comparison, hand-editing one place settles only the touched change.
+The remaining changes stay reviewable and switchable, and switching them back preserves your edit.
+Ambiguous repeated text, an oversized edit or an unlocatable passage ends the action and keeps the current draft.
 
 When returning a `polished` result, supply `trace` to keep individual patches and intermediate wording.
 Set `VoiceRefinement.stepTitle(morphismId)` to return the localized step name or the model used for this call.

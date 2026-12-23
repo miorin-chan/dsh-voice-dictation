@@ -127,3 +127,43 @@ export function toggleEdit(diff: PassageDiff, index: number): PassageDiff | unde
   }
   return diff.map((seg, i) => i === index && seg.kind === 'edit' ? { ...seg, restored: !seg.restored } : seg)
 }
+
+/**
+ * Apply one local externally authored replacement to the displayed passage.
+ * Edits overlapping the change are settled into the new wording; all others
+ * keep their wording, steps and advisories and move with the replacement.
+ */
+export function rebaseDiff(diff: PassageDiff, start: number, end: number, replacement: string): PassageDiff | undefined {
+  const before = passageText(diff)
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || end > before.length)
+    return
+  const after = before.slice(0, start) + replacement + before.slice(end)
+  const delta = replacement.length - (end - start)
+  const survivors: { start: number; end: number; segment: PassageEdit }[] = []
+  let cursor = 0
+  for (const segment of diff) {
+    const text = shownText(segment)
+    const from = cursor, to = from + text.length
+    cursor = to
+    if (segment.kind !== 'edit') continue
+    const touched = start === end
+      ? (from < to ? from < start && start < to : from === start)
+      : (from < to ? from < end && to > start : start <= from && from < end)
+    if (touched) continue
+    const next = to <= start ? from : from >= end ? from + delta : undefined
+    if (next === undefined) return
+    if (after.slice(next, next + text.length) !== text) return
+    survivors.push({ start: next, end: next + text.length, segment })
+  }
+  const result: PassageSegment[] = []
+  const add = (segment: PassageSegment) => mergeSame(result, segment)
+  let position = 0
+  for (const survivor of survivors) {
+    if (survivor.start < position) return
+    if (position < survivor.start) add(same(after.slice(position, survivor.start)))
+    add(survivor.segment)
+    position = survivor.end
+  }
+  if (position < after.length) add(same(after.slice(position)))
+  return result
+}

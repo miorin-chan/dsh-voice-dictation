@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { isVisibleEdit, passageText } from '../dist/index.js'
-import { concatDiff, diffPassage, isRestored, restoreAll, toggleEdit, type PassageDiff } from '../dist/passage-diff.js'
+import {
+  concatDiff, diffPassage, isRestored, rebaseDiff, restoreAll, toggleEdit, type PassageDiff,
+} from '../dist/passage-diff.js'
 
 const edits = (diff: PassageDiff) => diff.flatMap(item => item.kind === 'edit' ? [[item.before, item.after]] : [])
 
@@ -71,4 +73,32 @@ test('concatDiff joins adjacent same segments while preserving each edit restore
     { kind: 'edit', before: 'hello', after: 'Hello', restored: false },
     { kind: 'same', text: ' world' },
   ])
+})
+
+test('rebasing a local edit keeps untouched suggestions, steps and advisories switchable', () => {
+  const first = diffPassage('嗯先看绘画，再检查绘画。', '先看会话，再检查会话。')
+  assert.equal(passageText(first), '先看会话，再检查会话。')
+  // Replace the first displayed suggestion by hand; the second remains a reviewable machine edit.
+  const edited = rebaseDiff(first, 2, 4, '这个')!
+  assert.equal(passageText(edited), '先看这个，再检查会话。')
+  assert.deepEqual(edited.flatMap(item => item.kind === 'edit' ? [[item.before, item.after]] : []),
+    [['嗯', ''], ['绘画', '会话']])
+  const index = edited.findIndex(item => item.kind === 'edit' && item.before === '绘画')
+  assert.equal(passageText(toggleEdit(edited, index)!), '先看这个，再检查绘画。')
+  assert.equal(passageText(restoreAll(edited, true)), '嗯先看这个，再检查绘画。')
+  const compound = diffPassage('先看绘画', '先看会话')
+  const steps = [{ nodeId: 'one', morphismId: 'a', text: '绘画' }, { nodeId: 'two', morphismId: 'b', text: '会话' }]
+  const advisory = [{ severity: 'warn' as const, message: '检查' }]
+  const withMeta: PassageDiff = [{ kind: 'same', text: '前' },
+    { kind: 'edit', before: '绘画', after: '会话', restored: false, steps, activeStep: 1, advisories: advisory },
+    { kind: 'same', text: '后' }]
+  const shifted = rebaseDiff(withMeta, 0, 1, '补充。')!
+  assert.equal(passageText(shifted), '补充。会话后')
+  const kept = shifted.find(item => item.kind === 'edit')
+  assert.deepEqual(kept, { kind: 'edit', before: '绘画', after: '会话', restored: false, steps, activeStep: 1, advisories: advisory })
+  // An edit touched at either boundary is settled; a deletion mark is settled when text is inserted at its position.
+  assert.ok(!rebaseDiff(compound, 2, 4, '这个')!.some(item => item.kind === 'edit'))
+  const deleted = diffPassage('先看绘画。', '先看。')
+  assert.equal(passageText(rebaseDiff(deleted, 2, 2, '你')!), '先看你。')
+  assert.ok(!rebaseDiff(deleted, 2, 2, '你')!.some(item => item.kind === 'edit'))
 })

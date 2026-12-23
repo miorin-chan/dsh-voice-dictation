@@ -509,6 +509,91 @@ test('one edit switches back and forth in place while the rest of the refinement
   assert.equal(editor.getDraft(), '补充。前手动改写了这一段')
 })
 
+test('a manual word edit settles its block and leaves the other suggestions reviewable', async () => {
+  let draft = '说明：把绘画移到侧边栏，然后提交', revision = 1
+  let latest: DictationAction | undefined
+  const controller = createPassageRefinement(() => ({
+    readDraft: () => ({ text: draft, revision }),
+    replace(text, range) {
+      if (range.revision !== revision) return { kind: 'failed' }
+      draft = draft.slice(0, range.start) + text + draft.slice(range.end)
+      const anchor = { draft, fragment: text, start: range.start, end: range.start + text.length, revision: ++revision }
+      return { kind: 'applied', anchor }
+    },
+  }), action => { latest = action })
+  const original = '把绘画移到侧边栏，然后提交'
+  controller.attach({
+    plan: { model: 'm', refine: async () => ({ status: 'polished', text: '把会话移到侧边栏，再提交' }) },
+    original, showing: 'original',
+  }, { anchor: { draft, fragment: original, start: 3, end: 3 + original.length, revision } })
+  await controller.apply()
+  controller.sync()
+  assert.equal(draft, '说明：把会话移到侧边栏，再提交')
+  assert.equal(latest?.kind, 'undo')
+  controller.review(true)
+  assert.ok(latest?.review)
+
+  // Hand-editing one suggested word closes the overlay and settles only that block.
+  draft = draft.replace('会话', '这个')
+  revision++
+  controller.sync()
+  assert.equal(latest?.kind, 'undo')
+  assert.equal(latest?.review, undefined)
+  assert.deepEqual(latest?.diff?.flatMap(item => item.kind === 'edit' ? [[item.before, item.after, item.restored]] : []),
+    [['然后', '再', false]])
+  assert.equal(passageText(latest!.diff!), '把这个移到侧边栏，再提交')
+  controller.review(true)
+  assert.deepEqual(latest?.review, { head: '说明：', tail: '' })
+
+  // The untouched suggestion still switches back without undoing the manual word.
+  controller.toggle(latest!.diff!.findIndex(item => item.kind === 'edit'))
+  assert.equal(draft, '说明：把这个移到侧边栏，然后提交')
+  assert.equal(latest?.kind, 'redo')
+  controller.toggle()
+  assert.equal(draft, '说明：把这个移到侧边栏，再提交')
+
+  // Editing the surviving suggestion settles the last block and exits review.
+  draft = '说明：把这个移到侧边栏，随后提交'
+  revision++
+  controller.sync()
+  assert.equal(latest, undefined)
+})
+
+test('ambiguous repeats and oversized manual edits retire the remaining review', async () => {
+  const mount = (draft: string, refined: string, start: number, fragment: string) => {
+    let text = refined, revision = 1, latest: DictationAction | undefined
+    const controller = createPassageRefinement(() => ({
+      readDraft: () => ({ text, revision }),
+      replace(value, range) {
+        text = text.slice(0, range.start) + value + text.slice(range.end)
+        return { kind: 'applied', anchor: { draft: text, fragment: value, start: range.start,
+          end: range.start + value.length, revision: ++revision } }
+      },
+    }), action => { latest = action })
+    controller.attach({
+      plan: { model: 'm', refine: async () => ({ status: 'polished', text: refined }) },
+      original: draft.slice(start, start + fragment.length), showing: 'refined',
+      outcome: { status: 'polished', text: refined, items: [] },
+    }, { anchor: { draft: text, fragment, start, end: start + fragment.length, revision } })
+    controller.sync()
+    return {
+      edit(next: string) { text = next; revision++; controller.sync() },
+      read: () => latest,
+    }
+  }
+  for (const rewrite of ['说明：查看  会话后', '说明：查看 会话会话后']) {
+    const mounted = mount('说明：查看 绘画后', '说明：查看 会话后', 3, '查看 会话')
+    assert.ok(mounted.read()?.diff?.some(item => item.kind === 'edit'))
+    mounted.edit(rewrite)
+    assert.equal(mounted.read(), undefined, rewrite)
+  }
+  const long = '甲'.repeat(33)
+  const mounted = mount(`前${long}后另看绘画。`, `前${long}后另看会话。`, 0, `前${long}后另看会话。`)
+  assert.ok(mounted.read()?.diff?.some(item => item.kind === 'edit'))
+  mounted.edit(`前${long}后另看窗口。`)
+  assert.equal(mounted.read(), undefined)
+})
+
 test('a review follows the editor through its own undo and redo, but not through a rewrite', async () => {
   for (const rewrite of ['说明：嗯把这段话移走后', '前言：嗯把这段绘画移走后']) {
     let draft = '说明：嗯把这段绘画移走后', revision = 1, calls = 0
