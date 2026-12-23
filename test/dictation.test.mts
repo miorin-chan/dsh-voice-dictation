@@ -1206,3 +1206,79 @@ test('PipelineTrace supports compound step-by-step rollback, advisories, editor 
   voice.toggleEdit(merged.action.diff.length - 1)
   assert.equal(editor.getDraft(), '打开 API 设置，发。查看 DSH')
 })
+
+test('detaching speech mid-capture cancels recording without clearing prior text review', async () => {
+  const { editor, voice, runtime, speech, recording, edit } = fixture()
+  edit(`前${spaced}后`, { start: 1, end: 1 + spaced.length })
+  editor.refinement = { model: 'local', refine: async () => ({ status: 'polished', text: compact, trace: exact }) }
+  voice.select()
+  await voice.apply()
+  assert.equal(editor.getDraft(), `前${compact}后`)
+  const blocked = Promise.withResolvers<void>()
+  recording.start = () => blocked.promise
+  const starting = voice.start()
+  await Promise.resolve()
+  assert.equal(voice.getSnapshot().phase, 'requesting')
+  runtime.detach(speech)
+  blocked.resolve()
+  await starting
+  const snap = voice.getSnapshot()
+  assert.ok(snap.phase === 'idle' && snap.action?.kind === 'undo')
+  voice.toggleEdit()
+  assert.equal(editor.getDraft(), `前${spaced}后`)
+})
+
+test('permission denial stays dismissible by editing or non-blank selection while retryable failures keep audio', async () => {
+  const { editor, voice, recording, speech, edit } = fixture()
+  edit('检查 A P I 文档', { start: 3, end: 8 })
+  editor.refinement = { model: 'local', refine: async () => ({ status: 'polished', text: 'API' }) }
+  // 1. Existing refinement survives a denied mic attempt when cancelled, edited, or replaced by a new selection.
+  voice.select()
+  await voice.apply()
+  assert.equal(editor.getDraft(), '检查 API 文档')
+  recording.start = async () => { throw new RecordingError('permission') }
+  await voice.start()
+  assert.deepEqual(voice.getSnapshot(), { phase: 'notice', reason: 'permission' })
+
+  // Collapsed or whitespace-only selection, or selection while disabled, leaves the permission notice open.
+  edit('检查 API 文档', { start: 2, end: 2 })
+  voice.select()
+  assert.deepEqual(voice.getSnapshot(), { phase: 'notice', reason: 'permission' })
+  edit('检查 API 文档', { start: 2, end: 3 })
+  voice.select()
+  assert.deepEqual(voice.getSnapshot(), { phase: 'notice', reason: 'permission' })
+  editor.disabled = true
+  edit('检查 API 文档', { start: 0, end: 2 })
+  voice.select()
+  assert.deepEqual(voice.getSnapshot(), { phase: 'notice', reason: 'permission' })
+  editor.disabled = false
+
+  // Editing text dismisses the permission notice and keeps the untouched refinement synced.
+  edit('请检查 API 文档', { start: 1, end: 1 })
+  const afterEdit = voice.getSnapshot()
+  assert.ok(afterEdit.phase === 'idle' && afterEdit.action?.kind === 'undo')
+  voice.toggleEdit()
+  assert.equal(editor.getDraft(), '请检查 A P I 文档')
+
+  // Selecting non-blank text dismisses a permission notice and immediately offers selection refinement.
+  await voice.start()
+  assert.deepEqual(voice.getSnapshot(), { phase: 'notice', reason: 'permission' })
+  edit('请检查 A P I 文档', { start: 0, end: 9 })
+  voice.select()
+  const afterSelect = voice.getSnapshot()
+  assert.ok(afterSelect.phase === 'idle' && afterSelect.action?.kind === 'selection')
+  await voice.apply()
+  assert.equal(editor.getDraft(), 'API 文档')
+
+  // 2. Counterpart: a retryable transcription failure keeps its audio through edits and selections.
+  recording.start = async () => {}
+  speech.transcribe = async () => ({ ok: false, error: { code: 'speech/failed', message: 'offline' } })
+  await voice.start()
+  await voice.stop()
+  assert.equal(voice.getSnapshot().phase, 'notice')
+  edit('请检查 API 文档！', { start: 0, end: 3 })
+  voice.select()
+  const stillFailed = voice.getSnapshot()
+  assert.ok(stillFailed.phase === 'notice' && stillFailed.reason === 'failed')
+  voice.cancel()
+})
