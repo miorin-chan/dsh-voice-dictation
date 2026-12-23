@@ -84,7 +84,15 @@ const added: CSSProperties = {
   ...mark, color: 'var(--dsw-alias-file-diff-added-marker)', background: 'var(--dsw-alias-file-diff-added-bg)',
   textDecoration: 'none',
 }
+const stepped: CSSProperties = {
+  ...added, textDecoration: 'underline dotted var(--dsw-alias-file-diff-added-marker)', textUnderlineOffset: 3,
+}
 const kept: CSSProperties = { textDecoration: 'underline dashed var(--dsw-alias-label-secondary)', textUnderlineOffset: 3 }
+const advisoryText: CSSProperties = { marginTop: 4, fontSize: 11, lineHeight: '16px', color: 'var(--dsw-alias-state-warn-primary)' }
+const stepRow: CSSProperties = { fontSize: 12, lineHeight: '18px', color: 'var(--dsw-alias-label-secondary)' }
+const activeStepRow: CSSProperties = { ...stepRow, color: 'var(--dsw-alias-label-primary)', fontWeight: 600 }
+const stepTitle = (morphismId: string | null, model: string, m: Readonly<RefinementMessages>) =>
+  morphismId === null ? m.before : morphismId === 'spaced-acronyms' ? m.acronyms : morphismId === 'llm-polish' ? model : morphismId
 const displayed = (segment: PassageDiff[number]) => {
   const shown = shownText(segment)
   return isVisibleEdit(segment) && !shown.trim() ? (segment.restored ? segment.after : segment.before) : shown
@@ -150,10 +158,11 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
    * Stand in for the editor's text while its edits are reviewed. The editor stays in place underneath and
    * keeps focus, so typing, sending and its own undo still work.
    */
-  function RefinementReview({ editor, around: { head, tail }, diff, toggle, review, chips = [], messages: m, disabled }: {
+  function RefinementReview({ editor, around: { head, tail }, diff, model, toggle, review, chips = [], messages: m, disabled }: {
     editor: HTMLElement
     around: NonNullable<DictationAction['review']>
     diff: PassageDiff
+    model: string
     toggle: (index: number) => void
     review: (open: boolean) => void
     chips?: readonly string[]
@@ -222,7 +231,12 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
     const plain = (text: string) => text.split(ATOM).flatMap((part, index) =>
       index ? [<span key={index} style={chip}>{label.next().value ?? '…'}</span>, part] : [part])
     const hovered = hover && diff[hover.index]
-    const other = hovered?.kind === 'edit' && shownText(hovered).trim() ? hovered.restored ? hovered.after : hovered.before : ''
+    const hoveredEdit = hovered?.kind === 'edit' ? hovered : undefined
+    const compound = Boolean(hoveredEdit?.steps && hoveredEdit.steps.length >= 3)
+    const other = hoveredEdit && !compound && shownText(hoveredEdit).trim() ? hoveredEdit.restored ? hoveredEdit.after : hoveredEdit.before : ''
+    const singleSource = hoveredEdit && !compound && hoveredEdit.steps?.[1]
+      ? stepTitle(hoveredEdit.steps[1].morphismId, model, m) : ''
+    const showBubble = Boolean(hoveredEdit && (compound || other.trim() || hoveredEdit.advisories?.length))
     const trailingBreak = (tail || diff.map(displayed).join('') || head).endsWith('\n')
     return <div ref={layer} data-voice-review="" role="group" aria-label={m.compare} style={cover}
       onMouseDown={event => { event.preventDefault(); takeKeys(editor) }}>
@@ -230,9 +244,10 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
       {diff.map((segment, index) => {
         const shown = shownText(segment)
         if (!isVisibleEdit(segment)) return shown
-        const { before, after, restored } = segment
+        const { before, after, restored, steps, activeStep } = segment
         // A word that is not in the draft shows struck through, or the edit would have nothing to point at.
         const missing = !shown.trim()
+        const intermediate = !restored && Boolean(steps && activeStep !== undefined && activeStep > 0 && activeStep < steps.length - 1)
         const enter = ({ currentTarget }: { currentTarget: HTMLElement }) => {
           const { left, top } = currentTarget.getClientRects()[0] ?? currentTarget.getBoundingClientRect()
           setHover({ index, left: Math.max(8, Math.min(left, innerWidth - 248)), bottom: innerHeight - top + 4 })
@@ -241,7 +256,8 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
         // An inline element wraps with the text. A button would move as one block.
         return <span key={index} role="button" tabIndex={disabled ? -1 : 0} aria-disabled={disabled} aria-pressed={!restored}
           aria-label={`${m.before} ${before || '∅'} · ${m.after} ${after || '∅'}`} data-voice-edit={index}
-          style={{ ...missing ? restored ? rejected : removed : restored ? kept : added, cursor: disabled ? 'default' : 'pointer' }}
+          data-voice-step={activeStep}
+          style={{ ...missing ? restored ? rejected : removed : restored ? kept : intermediate ? stepped : added, cursor: disabled ? 'default' : 'pointer' }}
           onPointerEnter={enter} onPointerLeave={leave} onFocus={enter} onBlur={leave}
           onClick={() => { if (!disabled) toggle(index) }}
           onKeyDown={(event: KeyEvent<HTMLElement>) => {
@@ -255,9 +271,23 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
       })}
       {plain(tail)}
       {trailingBreak && <br />}
-      {hover && other.trim() && <div ref={raise} popover="manual" role="tooltip"
+      {hover && showBubble && hoveredEdit && <div ref={raise} popover="manual" role="tooltip"
         style={{ ...bubble, left: hover.left, bottom: hover.bottom }}>
-        <span style={hovered?.kind === 'edit' && hovered.restored ? added : removed}>{other}</span>
+        {compound && hoveredEdit.steps ? <>
+          {hoveredEdit.steps.map((step, i) => (
+            <div key={i} style={i === (hoveredEdit.activeStep ?? hoveredEdit.steps!.length - 1) ? activeStepRow : stepRow}>
+              {i === (hoveredEdit.activeStep ?? hoveredEdit.steps!.length - 1) ? '● ' : '○ '}
+              {stepTitle(step.morphismId, model, m)}: {step.text || '∅'}
+            </div>
+          ))}
+          <div style={{ ...secondary, marginTop: 2 }}>{m.stepHint}</div>
+        </> : <>
+          {other.trim() && <span style={hoveredEdit.restored ? added : removed}>{other}</span>}
+          {singleSource && <div style={{ ...secondary, marginTop: 2 }}>{singleSource}</div>}
+        </>}
+        {hoveredEdit.advisories?.map((adv, i) => (
+          <div key={i} style={advisoryText}>{adv.message}</div>
+        ))}
       </div>}
     </div>
   }
@@ -282,8 +312,9 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
     const title = diff ? m.compare : busy ? `${m.busy} · ${m.keep}` : settled ? message
       : kind === 'selection' ? m.refineSelection : [message, m.refine].filter(Boolean).join(' · ')
     const warnings = kind === 'undo' && !open ? items : []
+    const hasAdvisories = kind === 'undo' && !open && Boolean(diff?.some(seg => seg.kind === 'edit' && !seg.restored && seg.advisories?.some(a => a.severity === 'warn')))
     const summary = open ? m.done : [
-      title, model, termCount && `${m.termsIncluded} ${termCount}`, !diff && !settled && termsEnabled && m.terms, warnings.length && m.warning,
+      title, model, termCount && `${m.termsIncluded} ${termCount}`, !diff && !settled && termsEnabled && m.terms, (warnings.length || hasAdvisories) && m.warning,
     ].filter(Boolean).join(' · ')
     const hint = [summary, ...warnings.map(({ before, after }) => `${before || '∅'} → ${after || '∅'}`)].join('\n')
     const label = [summary, ...warnings.map(({ before, after }) => `${m.before} ${before || '∅'} · ${m.after} ${after || '∅'}`)].join(' · ')
@@ -303,13 +334,13 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
           {busy ? <StateDot state="ongoing" /> : <span style={{ position: 'relative', display: 'flex' }}>
             {open || kind === 'unchanged' ? <Check size={18} /> : diff ? <Compare />
               : message && !settled ? <Retry size={18} /> : <Refine size={18} />}
-            {(warnings.length > 0 || kind === 'stale') && <span data-voice-warning="" style={dot} />}
+            {(warnings.length > 0 || hasAdvisories || kind === 'stale') && <span data-voice-warning="" style={dot} />}
           </span>}
           {busy && m.keep}
         </Button>
       </Tooltip>
       <span role="status" style={srOnly}>{summary}</span>
-      {open && diff && field && createPortal(<RefinementReview editor={field} around={open} diff={diff} toggle={toggle}
+      {open && diff && field && createPortal(<RefinementReview editor={field} around={open} diff={diff} model={model} toggle={toggle}
         review={review} chips={chips} messages={m} disabled={disabled} />, field.offsetParent ?? field.parentElement ?? field)}
     </>
   }

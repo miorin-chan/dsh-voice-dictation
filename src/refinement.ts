@@ -1,12 +1,50 @@
 import { locateExact } from '@miorin/draft-match'
-import { concatDiff, diffPassage, isRestored, passageText, restoreAll, toggleEdit, type PassageDiff } from './passage-diff.js'
+import { buildReviewInlineSpans, buildReviewState, type PipelineTrace } from '@miorin/text-morphisms/core'
+import {
+  concatDiff, diffPassage, isRestored, passageText, restoreAll, setEditStep, toggleEdit,
+  type PassageDiff, type PassageEditAdvisory, type PassageSegment,
+} from './passage-diff.js'
 
-export { isVisibleEdit, passageText, type PassageDiff, type PassageSegment } from './passage-diff.js'
+export {
+  isVisibleEdit, passageText, setEditStep,
+  type PassageDiff, type PassageEditAdvisory, type PassageEditStep, type PassageSegment,
+} from './passage-diff.js'
 
 export interface DictationDifference { readonly before: string; readonly after: string }
 
+/** Structural subset of `@miorin/text-morphisms` `PipelineTrace` (kept self-contained in emitted `.d.ts`). */
+export interface RefinementPatch {
+  readonly start: number
+  readonly end: number
+  readonly to?: string
+  readonly preselect?: boolean
+  readonly meta?: {
+    readonly source?: string
+    readonly ruleKey?: string
+    readonly advisories?: readonly PassageEditAdvisory[]
+  }
+}
+
+export interface RefinementStepTrace {
+  readonly nodeId: string
+  readonly morphismId: string
+  readonly status: string
+  readonly before: string
+  readonly after: string
+  readonly patches: readonly RefinementPatch[]
+  readonly meta: readonly PassageEditAdvisory[]
+  readonly durationMs: number
+}
+
+export interface RefinementTrace {
+  readonly original: string
+  readonly output: string
+  readonly steps: readonly RefinementStepTrace[]
+  readonly aborted: boolean
+}
+
 export type RefinementOutcome =
-  | { readonly status: 'polished'; readonly text: string; readonly items?: readonly DictationDifference[]; readonly termCount?: number }
+  | { readonly status: 'polished'; readonly text: string; readonly items?: readonly DictationDifference[]; readonly termCount?: number; readonly trace?: RefinementTrace }
   | { readonly status: 'unchanged'; readonly termCount?: number }
   | { readonly status: 'timeout' | 'failed' | 'stale' | 'cancelled' }
 
@@ -124,6 +162,50 @@ interface SelectionOffer {
   readonly action?: DictationAction
 }
 
+function validTrace(value: unknown): value is RefinementTrace {
+  if (!value || typeof value !== 'object') return false
+  const trace = value as Partial<RefinementTrace>
+  return typeof trace.original === 'string' && typeof trace.output === 'string' && Array.isArray(trace.steps)
+}
+
+/** Project a verified `PipelineTrace` through headless `ReviewState` into step-aware `PassageDiff`. */
+function diffFromOutcome(
+  original: string,
+  outcome: Extract<RefinementOutcome, { status: 'polished' }>,
+  restored = false,
+): PassageDiff {
+  if (!outcome.trace || outcome.trace.original !== original || outcome.trace.output !== outcome.text) {
+    return diffPassage(original, outcome.text, restored)
+  }
+  const state = buildReviewState(outcome.trace as unknown as PipelineTrace)
+  const editsById = new Map(state.edits.map(item => [item.id, item]))
+  const segments: PassageSegment[] = []
+  for (const span of buildReviewInlineSpans(state)) {
+    if (span.kind === 'edit' && span.id) {
+      const edit = editsById.get(span.id)
+      if (!edit) continue
+      const steps = edit.steps.map(({ nodeId, morphismId, text }) => ({ nodeId, morphismId, text }))
+      segments.push({
+        kind: 'edit',
+        before: edit.originalText,
+        after: edit.finalText,
+        restored,
+        steps,
+        activeStep: restored ? 0 : steps.length - 1,
+        ...(edit.advisories.length ? { advisories: edit.advisories } : {}),
+      })
+    } else {
+      const text = state.finalOutput.slice(span.start, span.end)
+      if (text) {
+        const last = segments.at(-1)
+        if (last?.kind === 'same') segments[segments.length - 1] = { kind: 'same', text: last.text + text }
+        else segments.push({ kind: 'same', text })
+      }
+    }
+  }
+  return segments.length ? segments : diffPassage(original, outcome.text, restored)
+}
+
 /** Normalize model output, abort races, blank text and no-op edits into a single outcome union. */
 export async function runRefinement(
   provider: VoiceRefinement,
@@ -150,7 +232,8 @@ export async function runRefinement(
     if (result.text === original) return { status: 'unchanged', ...terms }
     const items = Array.isArray(result.items)
       ? result.items.filter(pair => typeof pair?.before === 'string' && typeof pair.after === 'string') : []
-    return { status: 'polished', text: result.text, items, ...terms }
+    const trace = validTrace(result.trace) ? result.trace : undefined
+    return { status: 'polished', text: result.text, items, ...terms, ...(trace ? { trace } : {}) }
   }
   return result.status === 'unchanged' ? { status: 'unchanged', ...terms } : { status: result.status }
 }
@@ -189,11 +272,20 @@ export function reanchorPassage(anchor: PassageAnchor, draft: DraftSnapshot): Pa
   return { draft: draft.text, fragment: anchor.fragment, start: next.start, end: next.end, revision: draft.revision }
 }
 
-/** Recognize one switch back or forth in the passage's place, as after an editor undo. */
+/** Recognize one switch back or forth (including intermediate pipeline steps), as after an editor undo. */
 function traceSwitch({ anchor, diff }: PassageEntry, draft: DraftSnapshot) {
   if (!anchor || !diff) return
   const head = anchor.draft.slice(0, anchor.start), tail = anchor.draft.slice(anchor.end)
-  const mixes = [restoreAll(diff, true), restoreAll(diff, false), ...diff.map((_, index) => toggleEdit(diff, index))]
+  const mixes: (PassageDiff | undefined)[] = [restoreAll(diff, true), restoreAll(diff, false)]
+  for (let index = 0; index < diff.length; index++) {
+    const seg = diff[index]
+    if (seg.kind !== 'edit') continue
+    if (seg.steps && seg.steps.length > 2) {
+      for (let step = 0; step < seg.steps.length; step++) mixes.push(setEditStep(diff, index, step))
+    } else {
+      mixes.push(toggleEdit(diff, index))
+    }
+  }
   const next = mixes.find(mix => mix && draft.text === head + passageText(mix) + tail)
   if (!next) return
   const fragment = passageText(next), { start } = anchor
@@ -244,7 +336,7 @@ function mergePrepared(previous: PassageEntry, prepared: PreparedPassage, separa
   if (!prepared.plan.automatic || !settled(previous) || !nextSettled) return
   const leftDiff: PassageDiff = previous.diff ?? [{ kind: 'same', text: previous.original }]
   const rightDiff: PassageDiff = prepared.outcome?.status === 'polished'
-    ? diffPassage(prepared.original, prepared.outcome.text, prepared.showing === 'original')
+    ? diffFromOutcome(prepared.original, prepared.outcome, prepared.showing === 'original')
     : [{ kind: 'same', text: prepared.original }]
   const termCount = maxCount(
     previous.outcome && 'termCount' in previous.outcome ? previous.outcome.termCount : undefined,
@@ -532,7 +624,7 @@ export function createPassageRefinement(
       return emit()
     }
     entry.reviewing = trigger === 'manual'
-    replaceDiff(entry, diffPassage(entry.original, outcome.text), outcome)
+    replaceDiff(entry, diffFromOutcome(entry.original, outcome), outcome)
   }
 
   function attach(
@@ -550,7 +642,7 @@ export function createPassageRefinement(
     const mergedAnchor = 'anchor' in target && previous ? mergeAnchored(previous, prepared, target.anchor) : undefined
     const continuation = 'pending' in target && previous ? mergePending(previous, prepared, target.pending) : undefined
     const diff = mergedAnchor ? mergedAnchor.diff
-      : prepared.outcome?.status === 'polished' ? diffPassage(prepared.original, prepared.outcome.text, showing === 'original') : undefined
+      : prepared.outcome?.status === 'polished' ? diffFromOutcome(prepared.original, prepared.outcome, showing === 'original') : undefined
     passage = {
       plan, scope, selected, reviewing: false,
       original: mergedAnchor ? mergedAnchor.original : prepared.original,

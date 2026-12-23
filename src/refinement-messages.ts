@@ -16,6 +16,8 @@ const en = {
   refineFailed: 'Refinement failed, original kept',
   terms: 'Use personal terms',
   termsIncluded: 'Terms included',
+  acronyms: 'Acronyms',
+  stepHint: 'Click to step back',
 }
 
 export type RefinementMessages = typeof en
@@ -40,6 +42,8 @@ const messages: Record<string, RefinementMessages> = {
     refineFailed: '润色失败，已保留原文',
     terms: '参考个人术语',
     termsIncluded: '随附术语',
+    acronyms: '缩写合并',
+    stepHint: '点击分步切换',
   },
   ja: {
     refine: '今回の音声入力を推敲',
@@ -59,6 +63,8 @@ const messages: Record<string, RefinementMessages> = {
     refineFailed: '推敲に失敗したため原文を保持',
     terms: '個人用語を参照',
     termsIncluded: '送信した用語数',
+    acronyms: '略語結合',
+    stepHint: 'クリックで段階的に戻す',
   },
   de: {
     refine: 'Diktat überarbeiten',
@@ -78,6 +84,8 @@ const messages: Record<string, RefinementMessages> = {
     refineFailed: 'Überarbeitung fehlgeschlagen, Original beibehalten',
     terms: 'Eigene Begriffe nutzen',
     termsIncluded: 'Mitgesendete Begriffe',
+    acronyms: 'Abkürzungen',
+    stepHint: 'Klicken für Einzelschritt',
   },
   es: {
     refine: 'Revisar dictado',
@@ -97,6 +105,8 @@ const messages: Record<string, RefinementMessages> = {
     refineFailed: 'Falló la revisión, se conservó el original',
     terms: 'Usar términos personales',
     termsIncluded: 'Términos enviados',
+    acronyms: 'Siglas',
+    stepHint: 'Clic para retroceder por paso',
   },
   fr: {
     refine: 'Réviser la dictée',
@@ -116,6 +126,8 @@ const messages: Record<string, RefinementMessages> = {
     refineFailed: 'Échec de la révision, original conservé',
     terms: 'Utiliser mes termes',
     termsIncluded: 'Termes envoyés',
+    acronyms: 'Sigles',
+    stepHint: 'Cliquer pour reculer par étape',
   },
   pt: {
     refine: 'Revisar ditado',
@@ -135,6 +147,8 @@ const messages: Record<string, RefinementMessages> = {
     refineFailed: 'Falha na revisão, original mantido',
     terms: 'Usar termos pessoais',
     termsIncluded: 'Termos enviados',
+    acronyms: 'Siglas',
+    stepHint: 'Clique para voltar por etapa',
   },
   ru: {
     refine: 'Улучшить диктовку',
@@ -154,6 +168,8 @@ const messages: Record<string, RefinementMessages> = {
     refineFailed: 'Ошибка правки, сохранён оригинал',
     terms: 'Учитывать мои термины',
     termsIncluded: 'Передано терминов',
+    acronyms: 'Аббревиатуры',
+    stepHint: 'Нажмите для пошагового отката',
   },
 }
 

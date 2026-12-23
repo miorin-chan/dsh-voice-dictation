@@ -881,3 +881,107 @@ test('createPassageRefinement pending continuation merges on exact match and fal
   controller.sync()
   assert.equal(latest?.original, '新段')
 })
+
+test('PipelineTrace supports compound step-by-step rollback, advisories, editor undo sync, and continuous merging', async () => {
+  const { voice, editor, speech, edit } = fixture()
+  const segment1 = '打开 A P I 设置，别发。'
+  const trace1 = {
+    original: segment1,
+    output: '打开接口配置，发。',
+    aborted: false,
+    steps: [
+      {
+        nodeId: 'acronyms',
+        morphismId: 'spaced-acronyms',
+        status: 'applied',
+        before: segment1,
+        after: '打开 API 设置，别发。',
+        patches: [{ start: 3, end: 8, to: 'API', preselect: true, meta: { source: 'curated', ruleKey: 'a p i' } }],
+        meta: [],
+        durationMs: 1,
+      },
+      {
+        nodeId: 'llm',
+        morphismId: 'llm-polish',
+        status: 'applied',
+        before: '打开 API 设置，别发。',
+        after: '打开接口配置，发。',
+        patches: [
+          { start: 2, end: 9, to: '接口配置', preselect: true },
+          { start: 10, end: 11, to: '', preselect: true, meta: { advisories: [{ severity: 'warn' as const, code: 'advisory', message: '别发 → 发' }] } },
+        ],
+        meta: [],
+        durationMs: 10,
+      },
+    ],
+  }
+
+  let call = 0
+  speech.transcribe = async () => success(call++ === 0 ? segment1 : '看 D S H')
+  editor.refinement = {
+    model: 'Apple',
+    automatic: true,
+    async refine(text) {
+      if (text === segment1) return { status: 'polished', text: trace1.output, items: [{ before: '别发', after: '发' }], trace: trace1 }
+      return {
+        status: 'polished',
+        text: '看 DSH',
+        trace: {
+          original: '看 D S H',
+          output: '看 DSH',
+          aborted: false,
+          steps: [{
+            nodeId: 'acronyms', morphismId: 'spaced-acronyms', status: 'applied',
+            before: '看 D S H', after: '看 DSH',
+            patches: [{ start: 2, end: 7, to: 'DSH', preselect: true }],
+            meta: [], durationMs: 1,
+          }],
+        },
+      }
+    },
+  }
+
+  let caret = { start: 0, end: 0 }
+  const baseInsert = editor.insertText
+  editor.getRange = () => caret
+  editor.insertText = (text, range) => {
+    const result = baseInsert(text, range)
+    if (result.kind === 'inserted') caret = { start: result.end, end: result.end }
+    return result
+  }
+  edit('', caret)
+
+  await voice.start(); await voice.stop()
+  assert.equal(editor.getDraft(), '打开接口配置，发。')
+  const snap1 = voice.getSnapshot()
+  assert.ok(snap1.phase === 'idle' && snap1.action?.diff)
+  const compoundIdx = snap1.action.diff.findIndex(s => s.kind === 'edit' && s.steps && s.steps.length === 3)
+  assert.ok(compoundIdx >= 0, 'compound edit preserves 3 snapshots [original, acronyms, llm]')
+  const advisoryEdit = snap1.action.diff.find(s => s.kind === 'edit' && s.advisories?.length)
+  assert.ok(advisoryEdit?.kind === 'edit' && advisoryEdit.advisories?.[0].message === '别发 → 发')
+
+  // First click on compound edit steps back from step 2 (LLM) to step 1 (keeps deterministic API merge!).
+  voice.toggleEdit(compoundIdx)
+  assert.equal(editor.getDraft(), '打开 API 设置，发。')
+  // Second click steps back to step 0 (original ' A P I 设置').
+  voice.toggleEdit(compoundIdx)
+  assert.equal(editor.getDraft(), '打开 A P I 设置，发。')
+  // Third click cycles back to step 2 ('接口配置').
+  voice.toggleEdit(compoundIdx)
+  assert.equal(editor.getDraft(), '打开接口配置，发。')
+
+  // Native editor undo restoring the intermediate step 1 state updates the review cleanly.
+  caret = { start: '打开 API 设置，发。'.length, end: '打开 API 设置，发。'.length }
+  edit('打开 API 设置，发。', caret)
+  const afterUndo = voice.getSnapshot()
+  assert.ok(afterUndo.phase === 'idle' && afterUndo.action?.diff)
+  const tracked = afterUndo.action.diff[compoundIdx]
+  assert.ok(tracked.kind === 'edit' && tracked.activeStep === 1 && tracked.restored === false)
+
+  // Continuous second dictation preserves step-1 state on segment 1 and appends segment 2's traced edit.
+  await voice.start(); await voice.stop()
+  assert.equal(editor.getDraft(), '打开 API 设置，发。看 DSH')
+  const merged = voice.getSnapshot()
+  assert.ok(merged.phase === 'idle' && merged.action?.diff)
+  assert.equal(passageText(merged.action.diff), '打开 API 设置，发。看 DSH')
+})

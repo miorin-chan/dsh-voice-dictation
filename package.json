@@ -51,6 +51,7 @@
   },
   "devDependencies": {
     "@miorin/draft-match": "0.1.0",
+    "@miorin/text-morphisms": "link:../text-morphisms",
     "@types/node": "22.20.5",
     "@types/react": "19.3.3",
     "esbuild": "0.28.2",

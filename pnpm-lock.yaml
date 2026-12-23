@@ -11,6 +11,9 @@ importers:
       '@miorin/draft-match':
         specifier: 0.1.0
         version: 0.1.0
+      '@miorin/text-morphisms':
+        specifier: link:../text-morphisms
+        version: link:../text-morphisms
       '@types/node':
         specifier: 22.20.5
         version: 22.20.5

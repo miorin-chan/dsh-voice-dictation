@@ -4,9 +4,32 @@
  * `after` rebuilds the refinement, whitespace included.
  */
 
+export interface PassageEditStep {
+  readonly nodeId: string | null
+  readonly morphismId: string | null
+  readonly text: string
+}
+
+export interface PassageEditAdvisory {
+  readonly severity: 'info' | 'warn'
+  readonly code?: string
+  readonly message: string
+}
+
 export type PassageSegment =
   | { readonly kind: 'same'; readonly text: string }
-  | { readonly kind: 'edit'; readonly before: string; readonly after: string; readonly restored: boolean }
+  | {
+      readonly kind: 'edit'
+      readonly before: string
+      readonly after: string
+      readonly restored: boolean
+      /** Ordered step snapshots `[original, step1, ..., final]` when backed by a PipelineTrace. */
+      readonly steps?: readonly PassageEditStep[]
+      /** Current index into `steps` (`0` = original, `steps.length - 1` = final). */
+      readonly activeStep?: number
+      /** Optional span-level advisories attached to this edit. */
+      readonly advisories?: readonly PassageEditAdvisory[]
+    }
 
 export type PassageDiff = readonly PassageSegment[]
 type PassageEdit = Extract<PassageSegment, { kind: 'edit' }>
@@ -136,7 +159,11 @@ export function concatDiff(left: PassageDiff, separator: string, right: PassageD
 
 /** The wording of one segment that is in the draft. */
 export function shownText(segment: PassageSegment): string {
-  return segment.kind === 'same' ? segment.text : segment.restored ? segment.before : segment.after
+  if (segment.kind === 'same') return segment.text
+  if (segment.steps && segment.activeStep !== undefined) {
+    return segment.steps[segment.activeStep]?.text ?? (segment.restored ? segment.before : segment.after)
+  }
+  return segment.restored ? segment.before : segment.after
 }
 
 /** The passage as currently chosen, edit by edit. */
@@ -146,7 +173,9 @@ export function passageText(diff: PassageDiff): string {
 
 /** Whether an edit changes more than blanks. Blank-only edits stay unmarked. */
 export function isVisibleEdit(segment: PassageSegment): segment is PassageEdit {
-  return segment.kind === 'edit' && !!(segment.before + segment.after).trim()
+  return segment.kind === 'edit' && (
+    segment.steps ? segment.steps.some(step => step.text.trim()) : !!(segment.before + segment.after).trim()
+  )
 }
 
 /** Whether every edit a reader can see has returned to the original wording. */
@@ -156,10 +185,26 @@ export function isRestored(diff: PassageDiff): boolean {
 }
 
 export function restoreAll(diff: PassageDiff, restored: boolean): PassageDiff {
-  return diff.map(item => item.kind === 'edit' ? { ...item, restored } : item)
+  return diff.map(item => item.kind !== 'edit' ? item : {
+    ...item,
+    restored,
+    ...(item.steps ? { activeStep: restored ? 0 : item.steps.length - 1 } : {}),
+  })
+}
+
+export function setEditStep(diff: PassageDiff, index: number, step: number): PassageDiff | undefined {
+  const item = diff[index]
+  if (item?.kind !== 'edit' || !item.steps || !Number.isInteger(step) || step < 0 || step >= item.steps.length) return
+  return diff.map((seg, i) => i === index && seg.kind === 'edit' ? { ...seg, activeStep: step, restored: step === 0 } : seg)
 }
 
 export function toggleEdit(diff: PassageDiff, index: number): PassageDiff | undefined {
-  if (diff[index]?.kind !== 'edit') return
-  return diff.map((item, i) => i === index && item.kind === 'edit' ? { ...item, restored: !item.restored } : item)
+  const item = diff[index]
+  if (item?.kind !== 'edit') return
+  if (item.steps && item.steps.length >= 2) {
+    const current = item.activeStep ?? (item.restored ? 0 : item.steps.length - 1)
+    const next = current === 0 ? item.steps.length - 1 : current - 1
+    return setEditStep(diff, index, next)
+  }
+  return diff.map((seg, i) => i === index && seg.kind === 'edit' ? { ...seg, restored: !seg.restored } : seg)
 }
