@@ -60,6 +60,7 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
   let current: Capture | undefined
   let destination: Pick<DictationEditor, 'sessionId' | 'workspaceId'> | undefined
   let reviewPrepared: PreparedPassage | undefined
+  let noticeDraft: string | undefined
 
   const surface = (): RefinementSurface => ({
     readDraft: () => ({ text: editor().getDraft() }),
@@ -117,6 +118,7 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
 
   function reset() {
     destination = undefined
+    noticeDraft = undefined
     clearReview()
     release()
     history.clear()
@@ -125,6 +127,7 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
 
   function cancel() {
     destination = undefined
+    noticeDraft = undefined
     clearReview()
     release()
     if (state.phase === 'idle') return
@@ -142,6 +145,7 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
 
   function notice(reason: VoiceFailure) {
     release()
+    noticeDraft = editor().getDraft()
     publish({ phase: 'notice', reason })
   }
 
@@ -183,13 +187,14 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
 
   async function start() {
     if (current || state.phase === 'review' || editor().disabled || !runtime.getSnapshot().available) return
+    noticeDraft = undefined
     clearReview()
     history.suspend()
     const { sessionId, workspaceId } = editor()
     destination = { sessionId, workspaceId }
     const run: Capture = {
       abort: new AbortController(), draft: editor().getDraft(), range: editor().getRange(),
-      unsubscribe: runtime.subscribe(() => { if (!runtime.getSnapshot().available) reset() }),
+      unsubscribe: runtime.subscribe(() => { if (!runtime.getSnapshot().available) cancel() }),
     }
     current = run
     publish({ phase: 'requesting' })
@@ -253,6 +258,7 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
       const details = result?.error.details
       const code = details && typeof details === 'object' && 'code' in details && typeof details.code === 'string'
         ? details.code : result?.error.code
+      noticeDraft = undefined
       return publish({ phase: 'notice', reason: 'failed', cloud, code })
     }
     // Release audio bytes immediately once recognition succeeds.
@@ -319,6 +325,7 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
 
   async function retry() {
     if (state.phase !== 'notice' || editor().disabled) return
+    noticeDraft = undefined
     const run = current
     if (!run?.target) return start()
     const { cloud, waking } = run.target
@@ -353,6 +360,12 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
 
   /** Offer to refine the editor's selection while no dictation is running. */
   function select() {
+    if (state.phase === 'notice' && !current) {
+      const target = editor()
+      const range = target.getRange()
+      if (target.disabled || range.end <= range.start || !target.getDraft().slice(range.start, range.end).trim()) return
+      cancel()
+    }
     if (state.phase !== 'idle' || current) return
     const { refinement, sessionId, workspaceId } = editor()
     const range = editor().getRange()
@@ -378,6 +391,7 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
     sync() {
       if (!active()) return
       if (state.phase === 'refining') current?.checkPlan?.()
+      else if (state.phase === 'notice' && !current && noticeDraft !== undefined && editor().getDraft() !== noticeDraft) cancel()
       else if (state.phase === 'idle') history.sync()
     },
     select,

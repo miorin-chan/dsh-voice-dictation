@@ -40,6 +40,7 @@ export interface VoiceView extends VoiceDictation {
   expanded: boolean
   busy: boolean
   disabled: boolean
+  /** Whether speech dictation is available; refinement and review controls still work when false. */
   available: boolean
   messages: Readonly<VoiceMessages>
   openSettings?: () => void
@@ -87,7 +88,7 @@ export function createVoiceControls(React: VoiceReact, ui: VoicePrimitives, crea
     })
     React.useLayoutEffect(() => () => { voice.cancel(); voice.clearAction() }, [voice])
     React.useLayoutEffect(() => {
-      if (!available) { voice.cancel(); voice.clearAction() }
+      if (!available) voice.cancel()
     }, [available, voice])
     React.useLayoutEffect(() => {
       if (!expanded || !onActiveChange) return
@@ -99,25 +100,27 @@ export function createVoiceControls(React: VoiceReact, ui: VoicePrimitives, crea
       if (expanded || !restore.current) return
       const requested = restore.current
       restore.current = null
-      if (requested !== voice || !available || ui.isBehindModal?.(triggerRef.current)) return
+      if (requested !== voice || ui.isBehindModal?.(triggerRef.current ?? latest.current.editorRef.current)) return
       if (latest.current.onCancel) latest.current.onCancel()
-      else if (triggerRef.current) focusWithoutRing(triggerRef.current, { preventScroll: true })
+      else if (available && triggerRef.current) focusWithoutRing(triggerRef.current, { preventScroll: true })
     }, [voice, expanded, available])
     const cancel = React.useCallback(() => {
       restore.current = voice
       voice.cancel()
     }, [voice])
+    const selectable = !expanded || (state.phase === 'notice' && state.reason !== 'failed')
     // Text fields report their selection through the document. Moving focus to the
     // toolbar keeps the field's selection, so only read it while the field is active.
     React.useEffect(() => {
-      if (expanded || options.disabled || typeof document === 'undefined') return
+      if (!selectable || options.disabled || typeof document === 'undefined') return
+      const doc = latest.current.editorRef.current?.ownerDocument ?? document
       const read = () => {
         const field = latest.current.editorRef.current
         if (field && field === field.ownerDocument.activeElement) voice.select()
       }
-      document.addEventListener('selectionchange', read)
-      return () => document.removeEventListener('selectionchange', read)
-    }, [voice, expanded, options.disabled])
+      doc.addEventListener('selectionchange', read)
+      return () => doc.removeEventListener('selectionchange', read)
+    }, [voice, selectable, options.disabled])
     React.useEffect(() => {
       if (!expanded || typeof document === 'undefined') return
       const doc = rowRef.current?.ownerDocument ?? document
@@ -202,14 +205,14 @@ export function createVoiceControls(React: VoiceReact, ui: VoicePrimitives, crea
 
   function VoiceTrigger({ voice }: { voice: VoiceView }) {
     const { state, messages: m, disabled } = voice
-    if (!voice.available || state.phase !== 'idle') return null
+    if (state.phase !== 'idle' || (!state.action && !voice.available)) return null
     return <>
       {state.action && <RefinementControls action={state.action} apply={voice.apply} toggle={voice.toggleEdit}
         review={voice.review} editor={() => voice.editorRef.current} disabled={disabled} messages={m} />}
-      <Tooltip label={m.start} side="top" portal>
+      {voice.available && <Tooltip label={m.start} side="top" portal>
         <Button ref={voice.triggerRef} type="button" size="sm" style={compact} data-voice-action="start" aria-label={m.start}
           disabled={disabled} onMouseDown={preserveSelection} onClick={voice.start}><Mic size={18} /></Button>
-      </Tooltip>
+      </Tooltip>}
     </>
   }
 
