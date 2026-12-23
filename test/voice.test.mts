@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readdir, readFile } from 'node:fs/promises'
 import test from 'node:test'
 import {
-  Recording, VoiceRuntime, connectVoice, encodeAudioBase64, encodeWave, type SpeechRemote, type VoiceContext,
+  Recording, VoiceRuntime, connectVoice, encodeAudioBase64, encodeWave, type DictationAction, type SpeechRemote, type VoiceContext,
 } from '../dist/index.js'
 import { createRefinementControls, createVoiceControls, refinementMessages, voiceMessages } from '../dist/react.js'
 
@@ -149,29 +149,58 @@ test('compiled entries stay self-contained and only React UI declarations use Re
   }
 })
 
-test('refinement notices use the existing button, tooltip and accessible status with or without edits', () => {
-  interface Node { props: Record<string, unknown>; children: Node[] }
+interface ControlNode { props: Record<string, unknown>; children: ControlNode[] }
+
+function refinementControl(action: DictationAction, locale: string) {
   const { RefinementControls } = createRefinementControls({
     createElement: (_: unknown, props: unknown, ...children: unknown[]) => ({ props: props ?? {}, children }),
   } as never, {} as never, child => child as never)
+  const tree = RefinementControls({
+    action, apply() {}, toggle() {}, review() {}, editor: () => null, messages: refinementMessages(locale),
+  }) as unknown as ControlNode
+  const [, tooltip, status] = tree.children
+  const [button] = tooltip.children
+  return { tooltip, status, button, labels: [tooltip.props.label, button.props['aria-label'], status.children[0]] }
+}
+
+test('reference counts are separate, omit zeros and label only automatic continuations as maxima', () => {
+  const base = { kind: 'unchanged' as const, model: 'test', original: 'A', items: [] }
+  for (const [counts, suffix] of [
+    [{}, ''],
+    [{ termCount: 0, exampleCount: 0, countsPerSegment: true }, ''],
+    [{ termCount: 3, exampleCount: 0 }, ' · 术语 3'],
+    [{ termCount: 0, exampleCount: 1 }, ' · 例句 1'],
+    [{ termCount: 3, exampleCount: 1 }, ' · 术语 3 · 例句 1'],
+    [{ termCount: 3, countsPerSegment: true }, ' · 每段最多 · 术语 3'],
+    [{ exampleCount: 1, countsPerSegment: true }, ' · 每段最多 · 例句 1'],
+    [{ termCount: 3, exampleCount: 1, countsPerSegment: true }, ' · 每段最多 · 术语 3 · 例句 1'],
+  ] as const) {
+    const { labels } = refinementControl({ ...base, ...counts }, 'zh')
+    for (const label of labels) assert.equal(label, `原文未改动 · test${suffix}`)
+  }
+  for (const locale of ['en', 'zh', 'ja', 'de', 'es', 'fr', 'pt', 'ru']) {
+    const m = refinementMessages(locale)
+    const { labels } = refinementControl({
+      ...base, kind: 'undo', diff: [{ kind: 'edit', before: 'A', after: 'B', restored: false }],
+      review: { head: '', tail: '' }, termCount: 3, exampleCount: 1, countsPerSegment: true,
+    }, locale)
+    for (const label of labels) assert.equal(label, `${m.done} · ${m.maxPerSegment} · ${m.termsIncluded} 3 · ${m.examplesIncluded} 1`)
+  }
+})
+
+test('refinement notices use the existing button, tooltip and accessible status with or without edits', () => {
   const notice = 'Une étape a été ignorée.'
-  const messages = refinementMessages('fr')
   for (const kind of ['unchanged', 'undo', 'redo'] as const) {
     for (const show of [true, false]) {
-      const tree = RefinementControls({
-        action: {
-          kind, model: 'test', original: 'A', items: [], notice: show ? notice : undefined,
-          diff: kind === 'unchanged' ? undefined : [{ kind: 'edit', before: 'A', after: 'B', restored: kind === 'redo' }],
-          review: kind === 'redo' ? { head: '', tail: '' } : undefined,
-        },
-        apply() {}, toggle() {}, review() {}, editor: () => null, messages,
-      }) as unknown as Node
-      const [, tooltip, status] = tree.children
-      const [button] = tooltip.children
+      const { tooltip, status, button, labels } = refinementControl({
+        kind, model: 'test', original: 'A', items: [], notice: show ? notice : undefined,
+        diff: kind === 'unchanged' ? undefined : [{ kind: 'edit', before: 'A', after: 'B', restored: kind === 'redo' }],
+        review: kind === 'redo' ? { head: '', tail: '' } : undefined,
+      }, 'fr')
       const [icon] = button.children
       assert.equal(tooltip.props.openOnClick, kind === 'unchanged')
       assert.equal(status.props.role, 'status')
-      for (const label of [tooltip.props.label, button.props['aria-label'], status.children[0]]) {
+      for (const label of labels) {
         assert.equal(String(label).includes(notice), show)
       }
       assert.equal(icon.children.some(child => child && child.props['data-voice-warning'] === ''), show)

@@ -108,10 +108,14 @@ The controller reads the optional plan in parallel with transcription.
 A missing or slow plan never holds up the transcript.
 In manual mode, the original is inserted first; in automatic mode, the activity row shows a refining state
 with **Keep original** (and `Escape` keeps the original) before inserting once.
-The plugin handles consent, model, revision, term references and timeouts.
+The plugin handles consent, model, revision, reference material and timeouts.
 `refine(text, signal, trigger)` receives `auto` once or `manual` on demand
-and returns a structured `RefinementOutcome` (`polished`, `unchanged`, `timeout`,
-`failed`, `stale`, or `cancelled`) with optional `items` and `termCount`.
+and returns a structured `RefinementOutcome` (`polished`, `unchanged`, `timeout`, `failed`, `stale`, or `cancelled`).
+A `polished` result can include `items`.
+For `polished` and `unchanged`, use `termCount` and `exampleCount` to report the terms and examples sent to the model.
+The controls omit zero counts. For consecutive automatic dictations, `action.countsPerSegment` is true
+and each count shows the highest value for a single segment.
+
 For `polished` and `unchanged`, the provider can supply a short localized `notice`.
 The result button shows a dot and includes the notice in its tooltip and accessible label, even during review.
 Custom editors can read `action.notice`.

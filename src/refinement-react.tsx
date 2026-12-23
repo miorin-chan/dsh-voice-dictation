@@ -319,7 +319,7 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
     messages: Readonly<RefinementMessages>
     disabled?: boolean
   }) {
-    const { kind, model, diff, review: open, termsEnabled, termCount, notice } = action
+    const { kind, model, diff, review: open, termsEnabled, termCount, exampleCount, countsPerSegment, notice } = action
     const busy = kind === 'busy'
     const settled = kind === 'unchanged' || kind === 'stale'
     const message = kind === 'timeout' ? m.refineTimeout : kind === 'failed' ? m.refineFailed
@@ -327,8 +327,11 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
     const title = diff ? m.compare : busy ? `${m.busy} · ${m.keep}` : settled ? message
       : kind === 'selection' ? m.refineSelection : [message, m.refine].filter(Boolean).join(' · ')
     const warnings = kind === 'undo' && !open ? warningSummary(action) : []
-    const heading = open ? m.done : [
-      title, model, termCount && `${m.termsIncluded} ${termCount}`, !diff && !settled && termsEnabled && m.terms, warnings.length && m.warning,
+    const heading = [
+      open ? m.done : title, !open && model,
+      countsPerSegment && (termCount || exampleCount) && m.maxPerSegment,
+      termCount && `${m.termsIncluded} ${termCount}`, exampleCount && `${m.examplesIncluded} ${exampleCount}`,
+      !diff && !settled && termsEnabled && m.terms, warnings.length && m.warning,
     ].filter(Boolean).join(' · ')
     const summary = notice ? `${heading}\n${notice}` : heading
     const hint = [summary, ...warnings].join('\n')

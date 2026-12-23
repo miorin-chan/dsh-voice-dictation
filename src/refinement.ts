@@ -45,6 +45,7 @@ export interface RefinementTrace {
 
 interface RefinementDetails {
   readonly termCount?: number
+  readonly exampleCount?: number
   /** Localized by the provider and displayed independently of any text changes. */
   readonly notice?: string
 }
@@ -73,6 +74,8 @@ export type RefinementActionKind = 'refine' | 'selection' | 'busy' | 'undo' | 'r
 
 export interface DictationAction extends RefinementDetails {
   readonly kind: RefinementActionKind
+  /** Each reference count is the maximum for one segment of a continuous automatic dictation. */
+  readonly countsPerSegment?: true
   readonly model: string
   readonly original: string
   readonly items: readonly DictationDifference[]
@@ -139,7 +142,8 @@ export interface PlanRequest {
 }
 
 type Polished = Extract<RefinementOutcome, { status: 'polished' }>
-type PassageOutcome = Exclude<RefinementOutcome, Polished> | Omit<Polished, 'trace' | 'text'>
+type PassageOutcome = (Exclude<RefinementOutcome, Polished> | Omit<Polished, 'trace' | 'text'>)
+  & Pick<DictationAction, 'countsPerSegment'>
 
 interface MergedPassage {
   readonly original: string
@@ -230,9 +234,10 @@ function diffFromOutcome(
 
 function details(outcome?: PassageOutcome): RefinementDetails {
   if (outcome?.status !== 'polished' && outcome?.status !== 'unchanged') return {}
-  const { termCount, notice } = outcome
+  const { termCount, exampleCount, notice } = outcome
   return {
     ...(termCount !== undefined ? { termCount } : {}),
+    ...(exampleCount !== undefined ? { exampleCount } : {}),
     ...(typeof notice === 'string' && notice.trim() ? { notice: notice.trim() } : {}),
   }
 }
@@ -373,9 +378,15 @@ function mergePrepared(previous: PassageEntry, prepared: PassageEntry, separator
   const rightDiff: PassageDiff = prepared.diff ?? [{ kind: 'same', text: prepared.original }]
   const left = details(previous.outcome), right = details(prepared.outcome)
   const termCount = maxCount(left.termCount, right.termCount)
+  const exampleCount = maxCount(left.exampleCount, right.exampleCount)
   const notices = [left.notice, right.notice].flatMap(text => text?.split('\n') ?? [])
   const notice = [...new Set(notices)].join('\n')
-  const merged = { ...(termCount !== undefined ? { termCount } : {}), ...(notice ? { notice } : {}) }
+  const merged = {
+    countsPerSegment: true as const,
+    ...(termCount !== undefined ? { termCount } : {}),
+    ...(exampleCount !== undefined ? { exampleCount } : {}),
+    ...(notice ? { notice } : {}),
+  }
   const original = previous.original + separator + prepared.original
   if (!previous.diff && prepared.outcome?.status === 'unchanged') {
     return { original, outcome: { status: 'unchanged', ...merged } }
@@ -430,6 +441,7 @@ function toAction({ plan, original, outcome, diff, pending, selected, anchor, re
     ...(diff ? { diff } : {}),
     ...(diff && anchor && reviewing ? { review: { head: anchor.draft.slice(0, anchor.start), tail: anchor.draft.slice(anchor.end) } } : {}),
     ...(plan.termsEnabled !== undefined ? { termsEnabled: plan.termsEnabled } : {}),
+    ...(outcome?.countsPerSegment && { countsPerSegment: true }),
     ...details(outcome),
   }
 }

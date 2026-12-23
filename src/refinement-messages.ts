@@ -15,7 +15,9 @@ const en = {
   refineTimeout: 'Timed out, original kept',
   refineFailed: 'Refinement failed, original kept',
   terms: 'Use personal terms',
-  termsIncluded: 'Terms included',
+  termsIncluded: 'Terms',
+  examplesIncluded: 'Examples',
+  maxPerSegment: 'Maximum per segment',
   stepHint: 'Click to step back',
 }
 
@@ -40,7 +42,9 @@ const messages: Record<string, RefinementMessages> = {
     refineTimeout: '润色超时，已保留原文',
     refineFailed: '润色失败，已保留原文',
     terms: '参考个人术语',
-    termsIncluded: '随附术语',
+    termsIncluded: '术语',
+    examplesIncluded: '例句',
+    maxPerSegment: '每段最多',
     stepHint: '点击分步切换',
   },
   ja: {
@@ -60,7 +64,9 @@ const messages: Record<string, RefinementMessages> = {
     refineTimeout: '時間切れのため原文を保持',
     refineFailed: '推敲に失敗したため原文を保持',
     terms: '個人用語を参照',
-    termsIncluded: '送信した用語数',
+    termsIncluded: '用語',
+    examplesIncluded: '例文',
+    maxPerSegment: '区間ごとの最大数',
     stepHint: 'クリックで段階的に戻す',
   },
   de: {
@@ -80,7 +86,9 @@ const messages: Record<string, RefinementMessages> = {
     refineTimeout: 'Zeitüberschreitung, Original beibehalten',
     refineFailed: 'Überarbeitung fehlgeschlagen, Original beibehalten',
     terms: 'Eigene Begriffe nutzen',
-    termsIncluded: 'Mitgesendete Begriffe',
+    termsIncluded: 'Begriffe',
+    examplesIncluded: 'Beispielsätze',
+    maxPerSegment: 'Maximum pro Abschnitt',
     stepHint: 'Klicken für Einzelschritt',
   },
   es: {
@@ -100,7 +108,9 @@ const messages: Record<string, RefinementMessages> = {
     refineTimeout: 'Tiempo agotado, se conservó el original',
     refineFailed: 'Falló la revisión, se conservó el original',
     terms: 'Usar términos personales',
-    termsIncluded: 'Términos enviados',
+    termsIncluded: 'Términos',
+    examplesIncluded: 'Ejemplos',
+    maxPerSegment: 'Máximo por segmento',
     stepHint: 'Clic para retroceder por paso',
   },
   fr: {
@@ -120,7 +130,9 @@ const messages: Record<string, RefinementMessages> = {
     refineTimeout: 'Délai dépassé, original conservé',
     refineFailed: 'Échec de la révision, original conservé',
     terms: 'Utiliser mes termes',
-    termsIncluded: 'Termes envoyés',
+    termsIncluded: 'Termes',
+    examplesIncluded: 'Exemples',
+    maxPerSegment: 'Maximum par segment',
     stepHint: 'Cliquer pour reculer par étape',
   },
   pt: {
@@ -140,7 +152,9 @@ const messages: Record<string, RefinementMessages> = {
     refineTimeout: 'Tempo esgotado, original mantido',
     refineFailed: 'Falha na revisão, original mantido',
     terms: 'Usar termos pessoais',
-    termsIncluded: 'Termos enviados',
+    termsIncluded: 'Termos',
+    examplesIncluded: 'Exemplos',
+    maxPerSegment: 'Máximo por segmento',
     stepHint: 'Clique para voltar por etapa',
   },
   ru: {
@@ -160,7 +174,9 @@ const messages: Record<string, RefinementMessages> = {
     refineTimeout: 'Время истекло, сохранён оригинал',
     refineFailed: 'Ошибка правки, сохранён оригинал',
     terms: 'Учитывать мои термины',
-    termsIncluded: 'Передано терминов',
+    termsIncluded: 'Термины',
+    examplesIncluded: 'Примеры',
+    maxPerSegment: 'Максимум на фрагмент',
     stepHint: 'Нажмите для пошагового отката',
   },
 }

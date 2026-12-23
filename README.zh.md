@@ -79,10 +79,13 @@ return <VoiceControls voice={voice} />
 
 转写时并行读取一次计划，未安装、停用或读取较慢时不会阻塞原文交付。
 手动模式先插入原文；自动模式在插入前进入润色等待行，可点「保留原文」或按 Esc 跳过本次润色并落盘原文。
-模型授权、术语参考、超时和修订号检查由润色插件负责。
+模型授权、参考资料、超时和修订号检查由润色插件负责。
 `refine(text, signal, trigger)` 首次自动处理传 `auto`，手动处理传 `manual`，
-返回结构化的 `RefinementOutcome`（`polished`、`unchanged`、`timeout`、`failed`、
-`stale` 或 `cancelled`，附带可选 `items` 与 `termCount`）。
+返回结构化的 `RefinementOutcome`（`polished`、`unchanged`、`timeout`、`failed`、`stale` 或 `cancelled`）。
+`polished` 可附带 `items`。
+`polished` 和 `unchanged` 可用 `termCount` 和 `exampleCount` 分别报告实际发给模型的术语数和例句数。
+控件省略零项。连续自动听写时，`action.countsPerSegment` 为 `true`，两项分别取单段最大值。
+
 `polished` 和 `unchanged` 可附带由润色方本地化的简短 `notice`。
 结果按钮用圆点提醒，在悬浮提示和无障碍标签中显示内容，对照展开后仍可查看。
 自建编辑器可读取 `action.notice`。连续自动听写按出现顺序合并提示，相同内容只显示一行。
