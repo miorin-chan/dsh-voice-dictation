@@ -23,6 +23,8 @@ Call `connectVoice(ctx)` once in the Client's `apply` and pass the result to eve
 It follows the optional `remote.speech` service, the voice settings page and the refinement plan,
 and releases them with `ctx`.
 The microphone stays hidden until the speech service mounts.
+Selection refinement and in-place review work without speech, so always render `<VoiceControls>` or `<VoiceTrigger>`.
+Do not gate them on `voice.available`, which only reports whether dictation is possible.
 The recorder uses the browser's default microphone.
 DSH keeps its microphone choice in the native UI.
 Bind controls once at module scope and pass the current UI language as `locale`.
