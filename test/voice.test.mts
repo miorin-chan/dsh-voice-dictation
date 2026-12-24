@@ -153,6 +153,7 @@ interface ControlNode { props: Record<string, unknown>; children: ControlNode[] 
 
 function refinementControl(action: DictationAction, locale: string) {
   const { RefinementControls } = createRefinementControls({
+    useState: () => [undefined, () => {}],
     createElement: (_: unknown, props: unknown, ...children: unknown[]) => ({ props: props ?? {}, children }),
   } as never, {} as never, child => child as never)
   const tree = RefinementControls({
@@ -211,6 +212,7 @@ test('refinement notices use the existing button, tooltip and accessible status 
 test('the action summarizes only active positioned warnings, including intermediate snapshots', () => {
   interface Node { props: Record<string, unknown>; children: Node[] }
   const { RefinementControls } = createRefinementControls({
+    useState: () => [undefined, () => {}],
     createElement: (_: unknown, props: unknown, ...children: unknown[]) => ({ props: props ?? {}, children }),
   } as never, {} as never, child => child as never)
   const messages = refinementMessages('zh')
@@ -355,7 +357,8 @@ test('RefinementReview mirrors editor geometry, overflow, wrapping and DSH file-
   assert.equal(native.node.style.overflowY, 'visible')
   assert.equal(native.editor.style.minHeight, '36.5px')
   assert.equal(native.node.scrollTop, 0)
-  const spans = native.rendered.children.filter((c): c is VNode => !!c && typeof c === 'object' && (c as VNode).type === 'span')
+  const passage = native.rendered.children.find((c): c is VNode => !!c && typeof c === 'object' && 'data-voice-aim' in (c as VNode).props)!
+  const spans = passage.children.filter((c): c is VNode => !!c && typeof c === 'object' && (c as VNode).type === 'span')
   assert.equal((spans[0].props.style as Record<string, string>).color, 'var(--dsw-alias-file-diff-deleted-marker)')
   assert.equal((spans[0].props.style as Record<string, string>).background, 'var(--dsw-alias-file-diff-deleted-bg)')
   assert.equal((spans[1].props.style as Record<string, string>).color, 'var(--dsw-alias-file-diff-added-marker)')
@@ -384,14 +387,15 @@ test('RefinementReview mirrors editor geometry, overflow, wrapping and DSH file-
   assert.equal(textarea.editor.scrollTop, 42)
 })
 
-test('clicking reviewed text accepts it, while clicking an edit only switches that edit', () => {
+test('reviewed text announces and accepts a click, while an edit only switches itself', () => {
   interface VNode { type: unknown; props: Record<string, (event?: unknown) => void>; children: VNode[] }
   const calls: unknown[] = []
   const { RefinementControls } = createRefinementControls({
-    useState: (initial: unknown) => [initial, () => {}], useRef: () => ({}), useLayoutEffect() {}, useEffect() {},
+    useState: (initial: unknown) => [initial, (aim: unknown) => { calls.push(['aim', aim]) }],
+    useRef: () => ({}), useLayoutEffect() {}, useEffect() {},
     createElement: (type: unknown, props: unknown, ...children: unknown[]) => ({ type, props: props ?? {}, children: children.flat() }),
   } as never, {} as never, child => child as never)
-  /** Bubble a click from the plain text or from the edit, as the browser would. */
+  /** Point, press and click on the plain text or on the edit, bubbling as the browser would. */
   const click = (on: 'text' | 'edit', disabled = false) => {
     calls.length = 0
     const tree = RefinementControls({
@@ -404,14 +408,18 @@ test('clicking reviewed text accepts it, while clicking an edit only switches th
     }) as unknown as VNode
     const overlay = tree.children.at(-1)!
     const layer = (overlay.type as (props: VNode['props']) => VNode)(overlay.props)
-    const edit = layer.children.find(child => child?.props?.['data-voice-edit'] !== undefined)!
+    const edit = layer.children.flatMap(child => child?.children ?? []).find(child => child?.props?.['data-voice-edit'] !== undefined)!
+    const target = { closest: () => on === 'edit' ? edit : null }
+    layer.props.onPointerOver({ target, buttons: 0 })
+    layer.props.onPointerDown({ target, buttons: 1 })
     if (on === 'edit') edit.props.onClick()
-    layer.props.onClick({ target: { closest: () => on === 'edit' ? edit : null } })
+    layer.props.onClick({ target })
     return [...calls]
   }
-  assert.deepEqual(click('text'), [['review', false]])
-  assert.deepEqual(click('edit'), [['toggle', 0]])
-  assert.deepEqual(click('edit', true), [], 'a locked edit neither switches nor closes the review')
+  const idle = [['aim', undefined], ['aim', undefined]]
+  assert.deepEqual(click('text'), [['aim', 'over'], ['aim', 'down'], ['review', false]])
+  assert.deepEqual(click('edit'), [...idle, ['toggle', 0]])
+  assert.deepEqual(click('edit', true), idle, 'a locked edit neither switches nor closes the review')
 })
 
 test('VoiceTrigger renders refinement controls to the left of the microphone trigger', () => {

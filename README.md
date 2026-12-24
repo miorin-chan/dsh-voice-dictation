@@ -127,6 +127,8 @@ while `unchanged` and `stale` only report the outcome.
 A manual refinement opens a comparison over the text field itself, with every change marked.
 Click a change to switch only those words, click any other text to accept the result
 and close the comparison, or switch the whole passage from the toolbar.
+Pointing at or pressing that other text lights the passage together with the check button,
+so the supplied `Button` must apply `color` and `background` from `style`.
 The field always holds the text shown, keeps focus and returns on typing, Escape or the check button.
 It needs a positioned ancestor. Selecting text in the field also offers refinement.
 The selection is sent only on click.

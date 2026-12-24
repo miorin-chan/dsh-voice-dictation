@@ -15,6 +15,7 @@ export interface RefinementButtonStyle {
   readonly borderRadius?: string
   readonly cornerShape?: 'round'
   readonly background?: string
+  readonly color?: string
 }
 
 // Linked plugins can resolve a separate copy of the React declarations. Limit the
@@ -74,6 +75,17 @@ const dot: CSSProperties = {
 }
 const compact: RefinementButtonStyle = { flex: 'none', width: 28, padding: 0 }
 const flexNone: RefinementButtonStyle = { flex: 'none' }
+/** How far a click that would accept the reviewed text has got. */
+type Aim = 'over' | 'down'
+/** The passage and the check button light up together, so a click on the text reads as pressing that button. */
+const aimedText: Record<Aim, CSSProperties> = {
+  over: { borderRadius: 3, background: 'var(--dsw-alias-interactive-bg-hover)' },
+  down: { borderRadius: 3, background: 'var(--dsw-alias-file-diff-added-bg)' },
+}
+const aimedButton: Record<Aim, RefinementButtonStyle> = {
+  over: { ...compact, color: 'var(--dsw-alias-file-diff-added-marker)', background: 'var(--dsw-alias-file-diff-added-bg)' },
+  down: { ...compact, color: 'var(--dsw-alias-file-diff-added-bg)', background: 'var(--dsw-alias-file-diff-added-marker)' },
+}
 const secondary = { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' }
 const srOnly = { position: 'absolute' as const, width: 1, height: 1, overflow: 'hidden' as const, clipPath: 'inset(50%)' }
 const mark: CSSProperties = { borderRadius: 3, boxDecorationBreak: 'clone', WebkitBoxDecorationBreak: 'clone' }
@@ -174,12 +186,14 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
    * keeps focus, so typing, sending and its own undo still work. A click cannot place the caret through the
    * layer, so the text is one large button instead: an edit switches, anywhere else accepts the review.
    */
-  function RefinementReview({ editor, around: { head, tail }, diff, toggle, review, chips = [], messages: m, disabled }: {
+  function RefinementReview({ editor, around: { head, tail }, diff, toggle, review, aim, onAim, chips = [], messages: m, disabled }: {
     editor: HTMLElement
     around: NonNullable<DictationAction['review']>
     diff: PassageDiff
     toggle: (index: number) => void
     review: (open: boolean) => void
+    aim: Aim | undefined
+    onAim: (aim: Aim | undefined) => void
     chips?: readonly string[]
     messages: Readonly<RefinementMessages>
     disabled?: boolean
@@ -242,6 +256,12 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
       return () => doc.removeEventListener('keydown', escape, true)
     }, [editor, review])
 
+    // Accepting removes the layer from under the pointer, so no leave event follows.
+    React.useEffect(() => () => onAim(undefined), [onAim])
+    const accepts = (event: { target: EventTarget }) => !(event.target as Element).closest('[data-voice-edit]')
+    const track = (event: { target: EventTarget; buttons: number }) =>
+      onAim(!accepts(event) ? undefined : event.buttons & 1 ? 'down' : 'over')
+
     const label = chips.values()
     const plain = (text: string) => text.split(ATOM).flatMap((part, index) =>
       index ? [<span key={index} style={chip}>{label.next().value ?? '…'}</span>, part] : [part])
@@ -256,9 +276,11 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
     const trailingBreak = (tail || diff.map(displayed).join('') || head).endsWith('\n')
     return <div ref={layer} data-voice-review="" role="group" aria-label={m.compare} style={cover}
       onMouseDown={event => { event.preventDefault(); takeKeys(editor) }}
-      onClick={event => { if (!(event.target as Element).closest('[data-voice-edit]')) review(false) }}>
+      onPointerOver={track} onPointerDown={track} onPointerUp={track}
+      onPointerLeave={() => onAim(undefined)} onPointerCancel={() => onAim(undefined)}
+      onClick={event => { if (accepts(event)) review(false) }}>
       {plain(head)}
-      {diff.map((segment, index) => {
+      <span data-voice-aim={aim} style={aim && aimedText[aim]}>{diff.map((segment, index) => {
         const shown = shownText(segment)
         if (!isVisibleEdit(segment)) return shown
         const { before, after, restored, steps, activeStep } = segment
@@ -285,7 +307,7 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
             // Some editors take focus back after every write.
             requestAnimationFrame(() => target.focus({ preventScroll: true }))
           }}>{displayed(segment)}</span>
-      })}
+      })}</span>
       {plain(tail)}
       {trailingBreak && <br />}
       {hover && showBubble && hoveredEdit && <div ref={raise} popover="manual" role="tooltip"
@@ -340,6 +362,7 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
     const label = [summary, ...warnings].join(' · ')
     const history = kind === 'redo' ? 'redo' : 'undo'
     const field = open && diff && editor()
+    const [aim, setAim] = React.useState<Aim>()
     return <>
       {open && <Tooltip label={m[history]} portal side="top" align="end">
         <Button type="button" size="sm" style={compact} data-voice-action={history} aria-label={m[history]}
@@ -348,7 +371,7 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
         </Button>
       </Tooltip>}
       <Tooltip label={hint} portal side="top" align="end" maxWidth={360} openOnClick={settled}>
-        <Button type="button" size="sm" style={busy ? flexNone : compact} data-voice-action={open ? 'done' : diff ? 'compare' : kind}
+        <Button type="button" size="sm" style={busy ? flexNone : open && aim ? aimedButton[aim] : compact} data-voice-action={open ? 'done' : diff ? 'compare' : kind}
           aria-label={label} aria-busy={busy} disabled={disabled && !busy && !diff && !settled} onMouseDown={preserveSelection}
           onClick={() => { if (diff) review(!open); else if (!settled) apply() }}>
           {busy ? <StateDot state="ongoing" /> : <span style={{ position: 'relative', display: 'flex' }}>
@@ -361,7 +384,7 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
       </Tooltip>
       <span role="status" style={srOnly}>{summary}</span>
       {open && diff && field && createPortal(<RefinementReview editor={field} around={open} diff={diff} toggle={toggle}
-        review={review} chips={chips} messages={m} disabled={disabled} />, field.offsetParent ?? field.parentElement ?? field)}
+        review={review} aim={aim} onAim={setAim} chips={chips} messages={m} disabled={disabled} />, field.offsetParent ?? field.parentElement ?? field)}
     </>
   }
 

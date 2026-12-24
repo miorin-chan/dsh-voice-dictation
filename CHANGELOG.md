@@ -5,6 +5,7 @@ All notable changes to `@miorin/dsh-voice-dictation` will be documented in this 
 ## Unreleased
 
 - Show a pointer over the compared text and close the comparison when unmarked text is clicked.
+  Pointing at or pressing that text highlights the passage together with the check button.
 - Show term and example counts separately, with per-segment maxima for consecutive automatic dictations.
 - Show localized provider notices for both changed and unchanged text, including consecutive dictations.
 - Preserve exact pipeline edits and per-segment step titles from `VoiceRefinement.stepTitle`.
