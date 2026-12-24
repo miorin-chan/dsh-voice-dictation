@@ -384,6 +384,36 @@ test('RefinementReview mirrors editor geometry, overflow, wrapping and DSH file-
   assert.equal(textarea.editor.scrollTop, 42)
 })
 
+test('clicking reviewed text accepts it, while clicking an edit only switches that edit', () => {
+  interface VNode { type: unknown; props: Record<string, (event?: unknown) => void>; children: VNode[] }
+  const calls: unknown[] = []
+  const { RefinementControls } = createRefinementControls({
+    useState: (initial: unknown) => [initial, () => {}], useRef: () => ({}), useLayoutEffect() {}, useEffect() {},
+    createElement: (type: unknown, props: unknown, ...children: unknown[]) => ({ type, props: props ?? {}, children: children.flat() }),
+  } as never, {} as never, child => child as never)
+  /** Bubble a click from the plain text or from the edit, as the browser would. */
+  const click = (on: 'text' | 'edit', disabled = false) => {
+    calls.length = 0
+    const tree = RefinementControls({
+      action: {
+        kind: 'undo', model: 'test', original: '绘画', items: [], review: { head: '打开', tail: '' },
+        diff: [{ kind: 'edit', before: '绘画', after: '会话', restored: false }],
+      },
+      apply() {}, toggle: index => { calls.push(['toggle', index]) }, review: open => { calls.push(['review', open]) },
+      editor: () => ({} as HTMLElement), messages: refinementMessages('zh'), disabled,
+    }) as unknown as VNode
+    const overlay = tree.children.at(-1)!
+    const layer = (overlay.type as (props: VNode['props']) => VNode)(overlay.props)
+    const edit = layer.children.find(child => child?.props?.['data-voice-edit'] !== undefined)!
+    if (on === 'edit') edit.props.onClick()
+    layer.props.onClick({ target: { closest: () => on === 'edit' ? edit : null } })
+    return [...calls]
+  }
+  assert.deepEqual(click('text'), [['review', false]])
+  assert.deepEqual(click('edit'), [['toggle', 0]])
+  assert.deepEqual(click('edit', true), [], 'a locked edit neither switches nor closes the review')
+})
+
 test('VoiceTrigger renders refinement controls to the left of the microphone trigger', () => {
   interface VNode { type: unknown; props: Record<string, unknown>; children: unknown[] }
   const stubReact = {

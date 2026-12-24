@@ -60,7 +60,7 @@ const typography = [
 ] as const
 const cover: CSSProperties = {
   position: 'absolute', zIndex: 1, boxSizing: 'border-box', border: '0 solid transparent', whiteSpace: 'pre-wrap',
-  cursor: 'default', userSelect: 'none',
+  cursor: 'pointer', userSelect: 'none',
 }
 const chip: CSSProperties = { borderRadius: 4, padding: '0 4px', background: 'var(--dsw-alias-interactive-bg-hover)' }
 const bubble: CSSProperties = {
@@ -171,7 +171,8 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
 
   /**
    * Stand in for the editor's text while its edits are reviewed. The editor stays in place underneath and
-   * keeps focus, so typing, sending and its own undo still work.
+   * keeps focus, so typing, sending and its own undo still work. A click cannot place the caret through the
+   * layer, so the text is one large button instead: an edit switches, anywhere else accepts the review.
    */
   function RefinementReview({ editor, around: { head, tail }, diff, toggle, review, chips = [], messages: m, disabled }: {
     editor: HTMLElement
@@ -254,7 +255,8 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
     const showBubble = Boolean(hoveredEdit && (compound || singleSource || other.trim() || advisories.length))
     const trailingBreak = (tail || diff.map(displayed).join('') || head).endsWith('\n')
     return <div ref={layer} data-voice-review="" role="group" aria-label={m.compare} style={cover}
-      onMouseDown={event => { event.preventDefault(); takeKeys(editor) }}>
+      onMouseDown={event => { event.preventDefault(); takeKeys(editor) }}
+      onClick={event => { if (!(event.target as Element).closest('[data-voice-edit]')) review(false) }}>
       {plain(head)}
       {diff.map((segment, index) => {
         const shown = shownText(segment)
