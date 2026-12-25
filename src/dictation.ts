@@ -9,9 +9,9 @@ import type { SpeechRequest } from './types.js'
 import {
   DEFAULT_VOICE_POST_PROCESS,
   continuationJoinPrefix,
-  parseUtteranceSentences,
   isOmittablePeriod,
   postProcessTranscript,
+  resolveOmittedTailPeriod,
   type VoicePostProcessOptions,
 } from './utterance.js'
 
@@ -69,21 +69,6 @@ interface LastDictation {
   readonly omittedTailPeriod: '。' | '.' | ''
 }
 
-function inferOmittedTailPeriod(
-  delivered: string,
-  stage1Omitted: '。' | '.' | '',
-  stage1HadPeriod: boolean,
-  smartOmitPeriod: boolean,
-): '。' | '.' | '' {
-  if (!smartOmitPeriod) return ''
-  const sentences = parseUtteranceSentences(delivered)
-  const last = sentences.at(-1)
-  if (!last || last.terminal) return ''
-  if (stage1Omitted) return stage1Omitted
-  if (stage1HadPeriod) return /\p{Script=Han}/u.test(delivered) ? '。' : '.'
-  return ''
-}
-
 /** Read editor callbacks at use time, including after permission prompts and during retries. */
 export function createVoiceDictation(runtime: VoiceRuntime, editor: () => DictationEditor) {
   const listeners = new Set<() => void>()
@@ -108,6 +93,25 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
       if (preview.kind !== 'inserted' || preview.text === draft) return { kind: 'failed' }
       const result = target.insertText(text, range)
       if (result.kind !== 'inserted') return { kind: 'failed' }
+      if (lastDictation && draft === lastDictation.draft) {
+        if (range.end <= lastDictation.end) {
+          const tailOmitted = range.end === lastDictation.end
+            ? resolveOmittedTailPeriod(
+                result.inserted,
+                lastDictation.omittedTailPeriod,
+                Boolean(lastDictation.omittedTailPeriod),
+                Boolean(lastDictation.omittedTailPeriod),
+              )
+            : lastDictation.omittedTailPeriod
+          lastDictation = {
+            draft: result.text,
+            end: lastDictation.end + (result.end - range.end),
+            omittedTailPeriod: tailOmitted,
+          }
+        } else if (range.start < lastDictation.end) {
+          lastDictation = undefined
+        }
+      }
       return { kind: 'applied', anchor: toAnchor(result) }
     },
   })
@@ -324,7 +328,7 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
     const formatted = postProcessTranscript(rawText, { ...postOpts, precededByInlineSentence })
     const original = formatted.text
     if (!original.trim()) return notice('empty')
-    const rawLastSentence = parseUtteranceSentences(rawText).at(-1)
+    const rawLastSentence = formatted.sentences.at(-1)
     const stage1HadPeriod = Boolean(rawLastSentence && isOmittablePeriod(rawLastSentence.body, rawLastSentence.terminal))
 
     const direct = currentEditor.refinement
@@ -377,7 +381,7 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
 
     const tailOmitted = deliveryText === original
       ? formatted.omittedTailPeriod
-      : inferOmittedTailPeriod(deliveryText, formatted.omittedTailPeriod, stage1HadPeriod, postOpts.smartOmitPeriod === true)
+      : resolveOmittedTailPeriod(deliveryText, formatted.omittedTailPeriod, stage1HadPeriod, postOpts.smartOmitPeriod === true)
     const insertedPayload = joinPrefix ? `${joinPrefix}${deliveryText}` : deliveryText
 
     release(false)

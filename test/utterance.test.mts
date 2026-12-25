@@ -12,12 +12,14 @@ import {
   parseUtteranceSentences,
   postProcessTranscript,
   preservesLexicalContent,
+  resolveOmittedTailPeriod,
 } from '../dist/index.js'
 
 test('parseUtteranceSentences and postProcessTranscript clean engine artifacts without altering lexical content', () => {
   const cases = [
     ['还要检查热词行为。 顺便确认 MLX。', '还要检查热词行为。顺便确认 MLX。'],
     ['你好 ， ， 世界 。 。', '你好，世界。'],
+    ['你好 , 世界 ,.', '你好，世界。'],
     ['你好, 世界, 再见.', '你好，世界，再见。'],
     ['检查 3.14 和 v0.4.0 以及 foo.ts，还有 e.g. Dr. U.S. 文档。', '检查 3.14 和 v0.4.0 以及 foo.ts，还有 e.g. Dr. U.S. 文档。'],
     ['先打开 https://example.com/a,b?c=1 再看 `foo, bar. baz` 吧。', '先打开 https://example.com/a,b?c=1 再看 `foo, bar. baz` 吧。'],
@@ -149,6 +151,21 @@ test('alignPolishedPunctuation respects smartOmitPeriod, multi-sentence collapse
     alignPolishedPunctuation('顺便看下内存。', '顺便看一下内存。', { smartOmitPeriod: true }),
     { text: '顺便看一下内存。', omittedTailPeriod: '' },
   )
+  // Model accidentally strips a required period on an inline continuation or multi-sentence line -> restore it.
+  assert.deepEqual(
+    alignPolishedPunctuation('顺便看下内存。', '顺便看一下内存', { smartOmitPeriod: true }),
+    { text: '顺便看一下内存。', omittedTailPeriod: '' },
+  )
+  assert.deepEqual(
+    alignPolishedPunctuation('第一句。嗯第二句。', '第一句。第二句', { smartOmitPeriod: true }),
+    { text: '第一句。第二句。', omittedTailPeriod: '' },
+  )
+  // resolveOmittedTailPeriod covers preserved, inferred, punctuated, and disabled cases.
+  assert.equal(resolveOmittedTailPeriod('第一句', '。', true, true), '。')
+  assert.equal(resolveOmittedTailPeriod('第一句', '', true, true), '。')
+  assert.equal(resolveOmittedTailPeriod('Check API', '', true, true), '.')
+  assert.equal(resolveOmittedTailPeriod('第一句？', '。', true, true), '')
+  assert.equal(resolveOmittedTailPeriod('第一句', '。', true, false), '')
   // Question mark / exclamation mark preserved.
   assert.deepEqual(
     alignPolishedPunctuation('确认一下吗', '确认一下吗？', { smartOmitPeriod: true }),

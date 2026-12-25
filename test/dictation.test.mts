@@ -1425,4 +1425,26 @@ test('stage 1 post-processing runs in raw, manual, and auto modes, restores peri
     await voice.apply()
     assert.deepEqual(seen[1], { text: '保留原文。 空格', trigger: 'manual', selection: true })
   }
+
+  // 5. smartOmitPeriod restores the omitted period after manual polish before an immediate continuation.
+  {
+    const { voice, editor, speech, runtime, setCaret } = setupCaret()
+    runtime.setPostProcessPlan(() => ({ smartOmitPeriod: true, sentenceSeparator: 'inline' }))
+    editor.refinement = {
+      model: 'Local',
+      automatic: false,
+      async refine(text) {
+        return { status: 'polished', text: text.replace(/^嗯/, '') }
+      },
+    }
+    speech.transcribe = async () => success('嗯第一句。')
+    await voice.start(); await voice.stop()
+    assert.equal(editor.getDraft(), '嗯第一句')
+    await voice.apply()
+    assert.equal(editor.getDraft(), '第一句')
+    setCaret(editor.getDraft().length)
+    speech.transcribe = async () => success('第二句。')
+    await voice.start(); await voice.stop()
+    assert.equal(editor.getDraft(), '第一句。第二句。')
+  }
 })

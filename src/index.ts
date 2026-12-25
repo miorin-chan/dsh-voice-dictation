@@ -66,6 +66,7 @@ export {
   parseUtteranceSentences,
   postProcessTranscript,
   preservesLexicalContent,
+  resolveOmittedTailPeriod,
   type FormattedUtterance,
   type SentenceJoinPolicy,
   type UtteranceSentence,

@@ -183,10 +183,7 @@ function findLastOpen(stack: readonly { readonly close: string; readonly start: 
   return -1
 }
 
-function findProtectedRanges(line: string, maxQuoteUnits: number): {
-  readonly codeAndUrls: readonly Range[]
-  readonly all: readonly Range[]
-} {
+function findProtectedRanges(line: string, maxQuoteUnits: number): readonly Range[] {
   const codeAndUrls = findCodeAndUrlRanges(line)
   const pairs: Range[] = [...codeAndUrls]
   const stack: { readonly close: string; readonly start: number }[] = []
@@ -224,7 +221,7 @@ function findProtectedRanges(line: string, maxQuoteUnits: number): {
     i++
   }
 
-  return { codeAndUrls, all: mergeRanges(pairs) }
+  return mergeRanges(pairs)
 }
 
 function isProtectedDot(line: string, pos: number): boolean {
@@ -309,38 +306,26 @@ function iterBlocks(text: string): LineBlock[] {
 function normalizeProseSegment(segment: string): string {
   if (!segment) return segment
   let out = segment
-  // Remove horizontal spaces immediately before or after full-width CJK punctuation first
-  // so separated duplicates like `， ，` collapse cleanly below.
-  out = out.replace(/[ \t]+(?=[，。！？；：、])/gu, '')
-  out = out.replace(/(?<=[，。！？；：、])[ \t]+/gu, '')
-  // Collapse accidental duplicate CJK commas/periods and mixed comma-period typos.
-  out = out.replace(/，[，]+/gu, '，')
-  out = out.replace(/。[。]+/gu, '。')
-  out = out.replace(/，。|。，/gu, '。')
-  // Collapse accidental duplicate ASCII commas (preserving ellipses `...`).
-  out = out.replace(/,{2,}/g, ',')
-  // Convert ASCII comma adjacent to Han characters (outside numbers) to full-width comma.
-  out = out.replace(/,([ \t]*)/g, (full, ws: string, offset: number, src: string) => {
+  // Convert ASCII comma adjacent to Han characters (even across horizontal spaces, outside numbers) to `，`.
+  out = out.replace(/([ \t]*),([ \t]*)/g, (full, lead: string, trail: string, offset: number, src: string) => {
     const prev = offset > 0 ? src[offset - 1] : ''
     const next = offset + full.length < src.length ? src[offset + full.length] : ''
-    if (DIGIT.test(prev) && DIGIT.test(next)) return full
-    if (HAN.test(prev) || HAN.test(next)) {
-      return HAN.test(next) ? '，' : `，${ws}`
-    }
-    return full
+    if (!lead && !trail && DIGIT.test(prev) && DIGIT.test(next)) return full
+    return HAN.test(prev) || HAN.test(next) ? '，' : full
   })
-  // Convert a single ASCII period immediately after a Han character (not part of `..` or token) to `。`.
+  // Convert a single ASCII period immediately after a Han character or converted `，` (not part of `..` or token) to `。`.
   out = out.replace(/\./g, (ch, offset: number, src: string) => {
     const prev = offset > 0 ? src[offset - 1] : ''
     const next = offset + 1 < src.length ? src[offset + 1] : ''
-    if (prev === '.' || next === '.') return ch
-    if (!HAN.test(prev)) return ch
-    if (next && WORD_CHAR.test(next)) return ch
+    if (prev === '.' || next === '.' || (!HAN.test(prev) && prev !== '，') || (next && WORD_CHAR.test(next))) return ch
     return '。'
   })
-  // Strip any newly adjacent horizontal spaces around converted CJK punctuation.
-  out = out.replace(/[ \t]+(?=[，。])/gu, '')
-  out = out.replace(/(?<=[，。])[ \t]+/gu, '')
+  // Strip horizontal spaces adjacent to full-width CJK punctuation, then collapse duplicate commas/periods.
+  out = out.replace(/[ \t]+(?=[，。！？；：、])/gu, '')
+  out = out.replace(/(?<=[，。！？；：、])[ \t]+/gu, '')
+  out = out.replace(/，{2,}/gu, '，')
+  out = out.replace(/。{2,}|，。|。，/gu, '。')
+  out = out.replace(/,{2,}/g, ',')
   return out
 }
 
@@ -360,7 +345,7 @@ function normalizeProseLine(line: string): string {
 
 function splitLineSentences(line: string): UtteranceSentence[] {
   if (!line) return []
-  const { all: protectedRanges } = findProtectedRanges(line, 64)
+  const protectedRanges = findProtectedRanges(line, 64)
   const sentences: UtteranceSentence[] = []
   let rangeIdx = 0
   let sentStart = 0
@@ -691,9 +676,9 @@ export function alignPolishedPunctuation(
     const isLast = nonEmptyIdx === nonEmptyOut.length - 1
     const inCore = sameLineCount ? inLines[nonEmptyIdx].core : ''
     const inSentences = inCore ? splitLineSentences(inCore) : []
-    const intentionallyKeptPeriod = sameLineCount
-      && inSentences.length === 1
-      && isOmittablePeriod(inSentences[0].body, inSentences[0].terminal) !== ''
+    const inLast = inSentences.at(-1)
+    const inTailPeriod = inLast ? isOmittablePeriod(inLast.body, inLast.terminal) : ''
+    const intentionallyKeptPeriod = sameLineCount && inSentences.length === 1 && inTailPeriod !== ''
 
     const outSentences = splitLineSentences(line.core)
     let core = line.core
@@ -701,6 +686,14 @@ export function alignPolishedPunctuation(
     if (!intentionallyKeptPeriod && outSentences.length === 1) {
       omitted = isOmittablePeriod(outSentences[0].body, outSentences[0].terminal)
       if (omitted) core = outSentences[0].body
+    } else if (
+      inTailPeriod
+      && (intentionallyKeptPeriod || outSentences.length >= 2)
+      && outSentences.length > 0
+      && !outSentences.at(-1)!.terminal
+      && !endsWithSentenceTerminator(core)
+    ) {
+      core = `${core}${inTailPeriod}`
     }
     if (isLast) omittedTailPeriod = omitted
     parts.push(`${line.lead}${core}${line.trail}${line.eol}`)
@@ -708,6 +701,24 @@ export function alignPolishedPunctuation(
   }
 
   return { text: parts.join(''), omittedTailPeriod }
+}
+
+/**
+ * Determine whether a delivered or edited dictation passage ends with an
+ * omitted plain period that should be restored on an immediate inline continuation.
+ */
+export function resolveOmittedTailPeriod(
+  deliveredText: string,
+  priorOmittedPeriod: '。' | '.' | '',
+  hadSourcePeriod: boolean,
+  smartOmitPeriod: boolean,
+): '。' | '.' | '' {
+  if (!smartOmitPeriod) return ''
+  const last = parseUtteranceSentences(deliveredText).at(-1)
+  if (!last || last.terminal) return ''
+  if (priorOmittedPeriod) return priorOmittedPeriod
+  if (hadSourcePeriod) return HAN.test(deliveredText) ? '。' : '.'
+  return ''
 }
 
 function startsWithRepairCue(slice: string): boolean {
@@ -871,14 +882,14 @@ export function groupSpansForModel(
     if (countLexicalUnits(line) === 0) continue
 
     const protectedRanges = findProtectedRanges(line, effectiveMax)
-    const primary = splitPrimarySpans(line, protectedRanges.all)
+    const primary = splitPrimarySpans(line, protectedRanges)
     const expanded: { start: number; end: number; units: number }[] = []
 
     for (const sent of primary) {
       const sentUnits = countLexicalUnits(line.slice(sent.start, sent.end))
       if (sentUnits === 0) continue
       if (sentUnits > effectiveMax) {
-        for (const sub of splitOverlongSpan(line, sent, protectedRanges.all, minUnits, effectiveMax)) {
+        for (const sub of splitOverlongSpan(line, sent, protectedRanges, minUnits, effectiveMax)) {
           const units = countLexicalUnits(line.slice(sub.start, sub.end))
           if (units > 0) expanded.push({ start: sub.start, end: sub.end, units })
         }
