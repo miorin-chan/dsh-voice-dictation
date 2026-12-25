@@ -2,3 +2,7 @@ node_modules/
 dist/
 *.tsbuildinfo
 .DS_Store
+
+# Uncommitted local instruction overrides
+/AGENTS.local.md
+/CLAUDE.local.md
