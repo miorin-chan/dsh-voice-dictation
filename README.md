@@ -20,8 +20,14 @@ pnpm add -D @miorin/dsh-voice-dictation@link:../../packages/dsh-voice-dictation
 ```
 
 Call `connectVoice(ctx)` once in the Client's `apply` and pass the result to every editor as `runtime`.
-It follows the optional `remote.speech` service, the voice settings page and the refinement plan,
-and releases them with `ctx`.
+It follows the optional `remote.speech` service, the voice settings page,
+the always-on speech post-processing preferences (`miorin/dictation-refine/post-process`),
+and the refinement plan, and releases them with `ctx`.
+Every voice transcription runs locally
+through the lexical-invariant `UtteranceSentence[]` post-processor (`postProcessTranscript` / `formatUtterance`)
+before draft insertion or refinement, even in raw mode.
+Editors that reject line breaks pass `singleLine: true` to clamp `sentenceSeparator: 'newline'` to `'inline'`.
+Selection refinement bypasses speech post-processing and passes `selection = true` to `refine(...)`.
 The microphone stays hidden until the speech service mounts.
 Selection refinement and in-place review work without speech, so always render `<VoiceControls>` or `<VoiceTrigger>`.
 Do not gate them on `voice.available`, which only reports whether dictation is possible.

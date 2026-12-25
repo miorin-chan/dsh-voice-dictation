@@ -6,6 +6,14 @@ import {
 } from './refinement.js'
 import type { VoiceRuntime, VoiceRefinementPlan } from './runtime.js'
 import type { SpeechRequest } from './types.js'
+import {
+  DEFAULT_VOICE_POST_PROCESS,
+  continuationJoinPrefix,
+  parseUtteranceSentences,
+  isOmittablePeriod,
+  postProcessTranscript,
+  type VoicePostProcessOptions,
+} from './utterance.js'
 
 export interface DictationEditor {
   getDraft(): string
@@ -15,6 +23,8 @@ export interface DictationEditor {
   sessionId?: string | undefined
   workspaceId?: string | undefined
   refinement?: VoiceRefinement
+  postProcess?: VoicePostProcessOptions
+  singleLine?: boolean
 }
 
 export type VoiceFailure = Exclude<RecordingFailure, 'cancelled'> | 'disconnected' | 'notReady' | 'tooLarge' | 'failed'
@@ -53,6 +63,27 @@ function toAnchor(result: Extract<InsertResult, { kind: 'inserted' }>): PassageA
   return { draft: result.text, fragment: result.inserted, start: result.start, end: result.end }
 }
 
+interface LastDictation {
+  readonly draft: string
+  readonly end: number
+  readonly omittedTailPeriod: '。' | '.' | ''
+}
+
+function inferOmittedTailPeriod(
+  delivered: string,
+  stage1Omitted: '。' | '.' | '',
+  stage1HadPeriod: boolean,
+  smartOmitPeriod: boolean,
+): '。' | '.' | '' {
+  if (!smartOmitPeriod) return ''
+  const sentences = parseUtteranceSentences(delivered)
+  const last = sentences.at(-1)
+  if (!last || last.terminal) return ''
+  if (stage1Omitted) return stage1Omitted
+  if (stage1HadPeriod) return /\p{Script=Han}/u.test(delivered) ? '。' : '.'
+  return ''
+}
+
 /** Read editor callbacks at use time, including after permission prompts and during retries. */
 export function createVoiceDictation(runtime: VoiceRuntime, editor: () => DictationEditor) {
   const listeners = new Set<() => void>()
@@ -61,6 +92,7 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
   let destination: Pick<DictationEditor, 'sessionId' | 'workspaceId'> | undefined
   let reviewPrepared: PreparedPassage | undefined
   let noticeDraft: string | undefined
+  let lastDictation: LastDictation | undefined
 
   const surface = (): RefinementSurface => ({
     readDraft: () => ({ text: editor().getDraft() }),
@@ -119,6 +151,7 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
   function reset() {
     destination = undefined
     noticeDraft = undefined
+    lastDictation = undefined
     clearReview()
     release()
     history.clear()
@@ -247,9 +280,12 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
   async function transcribe(run: Capture) {
     if (!run.request || !run.target || !active(run)) return
     const { cloud } = run.target
-    const { refinement: directBefore, sessionId, workspaceId } = editor()
+    const { refinement: directBefore, postProcess: directPost, sessionId, workspaceId } = editor()
     run.plan?.scope.abort()
     run.plan = !directBefore && runtime.refinementPlan ? beginPlan(runtime.refinementPlan, sessionId, workspaceId) : undefined
+    const postPlan = directPost === undefined && runtime.postProcessPlan
+      ? Promise.resolve().then(() => runtime.postProcessPlan!(run.abort.signal)).catch(() => undefined)
+      : Promise.resolve(directPost)
     const result = await runtime.transcribe(run.request, run.abort.signal).catch(() => undefined)
     if (!active(run)) return
     if (!result?.ok) {
@@ -265,10 +301,33 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
     }
     // Release audio bytes immediately once recognition succeeds.
     run.request = undefined
-    const original = result.value.text
-    if (!original.trim()) return notice('empty')
+    const rawText = result.value.text
+    if (!rawText.trim()) return notice('empty')
 
-    const direct = editor().refinement
+    const readPost = await postPlan
+    if (!active(run)) return
+    const currentEditor = editor()
+    const postOpts: VoicePostProcessOptions = {
+      ...DEFAULT_VOICE_POST_PROCESS,
+      ...currentEditor.postProcess ?? readPost,
+      singleLine: currentEditor.singleLine === true,
+    }
+    const isContinuation = Boolean(
+      lastDictation
+      && run.draft === lastDictation.draft
+      && run.range.start === lastDictation.end
+      && run.range.end === lastDictation.end,
+    )
+    const { joinPrefix, precededByInlineSentence } = isContinuation && lastDictation
+      ? continuationJoinPrefix(lastDictation.omittedTailPeriod, rawText, postOpts)
+      : { joinPrefix: '', precededByInlineSentence: false }
+    const formatted = postProcessTranscript(rawText, { ...postOpts, precededByInlineSentence })
+    const original = formatted.text
+    if (!original.trim()) return notice('empty')
+    const rawLastSentence = parseUtteranceSentences(rawText).at(-1)
+    const stage1HadPeriod = Boolean(rawLastSentence && isOmittablePeriod(rawLastSentence.body, rawLastSentence.terminal))
+
+    const direct = currentEditor.refinement
     let plan: VoiceRefinement | undefined = direct
     let scope: PlanScope | undefined
     let latePlan: PendingPlan | undefined
@@ -316,13 +375,25 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
       }
     }
 
+    const tailOmitted = deliveryText === original
+      ? formatted.omittedTailPeriod
+      : inferOmittedTailPeriod(deliveryText, formatted.omittedTailPeriod, stage1HadPeriod, postOpts.smartOmitPeriod === true)
+    const insertedPayload = joinPrefix ? `${joinPrefix}${deliveryText}` : deliveryText
+
     release(false)
     const target = editor()
     if (target.disabled || target.getDraft() !== run.draft) {
       latePlan?.scope.abort()
-      return review(deliveryText, prepared)
+      return review(insertedPayload, prepared)
     }
-    insert(deliveryText, run.range, prepared, latePlan, { draft: run.draft, start: run.range.start, end: run.range.end })
+    insert(
+      insertedPayload,
+      run.range,
+      prepared,
+      latePlan,
+      { draft: run.draft, start: run.range.start, end: run.range.end, ...(joinPrefix ? { joinPrefix } : {}) },
+      tailOmitted,
+    )
   }
 
   async function retry() {
@@ -343,17 +414,28 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
     if (state.phase !== 'review' || state.text !== text) publish({ phase: 'review', text })
   }
 
-  function insert(text: string, range: DraftRange, prepared?: PreparedPassage, latePlan?: PendingPlan, continueAt?: ContinuationPoint) {
+  function insert(
+    text: string,
+    range: DraftRange,
+    prepared?: PreparedPassage,
+    latePlan?: PendingPlan,
+    continueAt?: ContinuationPoint,
+    omittedTailPeriod: '。' | '.' | '' = '',
+  ) {
     const result = editor().insertText(text, range)
     if (result.kind !== 'inserted') {
       latePlan?.scope.abort()
       return review(text, prepared)
     }
     reviewPrepared = undefined
+    lastDictation = { draft: result.text, end: result.end, omittedTailPeriod }
+    const anchor = toAnchor(result)
     if (prepared) {
-      history.attach(prepared, { anchor: toAnchor(result) }, false, continueAt)
+      history.attach(prepared, { anchor }, false, continueAt)
     } else if (latePlan) {
-      void history.acceptLatePlan(text, toAnchor(result), latePlan.promise, latePlan.scope, continueAt)
+      const planText = continueAt?.joinPrefix && text.startsWith(continueAt.joinPrefix)
+        ? text.slice(continueAt.joinPrefix.length) : text
+      void history.acceptLatePlan(planText, anchor, latePlan.promise, latePlan.scope, continueAt)
     } else {
       history.clear()
       publish({ phase: 'idle' })
@@ -392,6 +474,7 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
     },
     sync() {
       if (!active()) return
+      if (lastDictation && editor().getDraft() !== lastDictation.draft) lastDictation = undefined
       if (state.phase === 'refining') current?.checkPlan?.()
       else if (state.phase === 'notice' && !current && noticeDraft !== undefined && editor().getDraft() !== noticeDraft) cancel()
       else if (state.phase === 'idle') history.sync()

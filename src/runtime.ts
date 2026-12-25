@@ -5,6 +5,7 @@
 
 import { Recording, type VoiceRecordingHandle } from './capture.js'
 import type { VoiceRefinement } from './refinement.js'
+import type { VoicePostProcessOptions } from './utterance.js'
 import type {
   SpeechCatalog,
   SpeechRemote,
@@ -29,10 +30,16 @@ export type VoiceRefinementPlan = (
   sessionId: string, signal: AbortSignal, workspaceId?: string,
 ) => Promise<VoiceRefinement | undefined>
 
+/** Optional Cordis post-processing preferences reader (always active, even in raw mode). */
+export type VoicePostProcessPlan = (
+  signal: AbortSignal,
+) => Promise<VoicePostProcessOptions | undefined> | VoicePostProcessOptions | undefined
+
 export class VoiceRuntime {
   private speech: SpeechRemote | null = null
   private openSettingsFn: (() => void) | undefined
   private readPlan?: VoiceRefinementPlan
+  private readPostProcess?: VoicePostProcessPlan
   private readonly recordingFactory: () => VoiceRecordingHandle
   private snapshot: VoiceRuntimeSnapshot = DISABLED_SNAPSHOT
   private readonly listeners = new Set<() => void>()
@@ -78,6 +85,18 @@ export class VoiceRuntime {
 
   get refinementPlan(): VoiceRefinementPlan | undefined {
     return this.readPlan
+  }
+
+  setPostProcessPlan(readPostProcess: VoicePostProcessPlan): void {
+    this.readPostProcess = readPostProcess
+  }
+
+  clearPostProcessPlan(readPostProcess: VoicePostProcessPlan): void {
+    if (this.readPostProcess === readPostProcess) this.readPostProcess = undefined
+  }
+
+  get postProcessPlan(): VoicePostProcessPlan | undefined {
+    return this.readPostProcess
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -140,6 +159,12 @@ export function connectVoice(ctx: VoiceContext): VoiceRuntime {
     runtime.setRefinementPlan(readPlan)
     return () => runtime.clearRefinementPlan(readPlan)
   }, 'voice dictation: refinement plan')
+  ctx.effect(() => {
+    const readPostProcess: VoicePostProcessPlan = signal =>
+      ctx.serial('miorin/dictation-refine/post-process', signal)
+    runtime.setPostProcessPlan(readPostProcess)
+    return () => runtime.clearPostProcessPlan(readPostProcess)
+  }, 'voice dictation: post-process plan')
   ctx.inject(['remote.speech'], scope => {
     // Cordis throws on `scope.remote` because only the leaf service is injected.
     const speech = [scope.get('remote.speech'), scope.get('remote')?.speech].find(isSpeechRemote)

@@ -50,9 +50,27 @@ export {
   VoiceRuntime,
   connectVoice,
   type VoiceContext,
+  type VoicePostProcessPlan,
   type VoiceRefinementPlan,
   type VoiceRuntimeSnapshot,
 } from './runtime.js'
+export {
+  DEFAULT_VOICE_POST_PROCESS,
+  alignPolishedPunctuation,
+  continuationJoinPrefix,
+  countLexicalUnits,
+  formatUtterance,
+  groupSpansForModel,
+  isOmittablePeriod,
+  lexicalFingerprint,
+  parseUtteranceSentences,
+  postProcessTranscript,
+  preservesLexicalContent,
+  type FormattedUtterance,
+  type SentenceJoinPolicy,
+  type UtteranceSentence,
+  type VoicePostProcessOptions,
+} from './utterance.js'
 export type {
   SpeechCatalog,
   SpeechProviderView,

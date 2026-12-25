@@ -4,6 +4,11 @@ All notable changes to `@miorin/dsh-voice-dictation` will be documented in this 
 
 ## Unreleased
 
+- Add list-based voice transcript post-processing (`utterance.ts`): always cleans cross-engine punctuation artifacts
+  and parses sentences before insertion or refinement while verifying strict lexical invariance;
+  supports `smartOmitPeriod` (default `false`), `sentenceSeparator` (`'inline' | 'newline'`),
+`singleLine` clamping, continuous-dictation period restoration, `alignPolishedPunctuation`,
+and pure `groupSpansForModel` windowing.
 - Show a pointer over the compared text and close the comparison when unmarked text is clicked.
   Pointing at or pressing that text highlights the passage together with the check button.
 - Label the check button "Accept" instead of "Finish comparing" in all eight locales.

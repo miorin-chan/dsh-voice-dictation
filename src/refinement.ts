@@ -63,7 +63,7 @@ export interface VoiceRefinement {
   readonly revision?: number
   readonly automatic?: boolean
   readonly termsEnabled?: boolean
-  refine(text: string, signal: AbortSignal, trigger: 'manual' | 'auto'): Promise<RefinementOutcome>
+  refine(text: string, signal: AbortSignal, trigger: 'manual' | 'auto', selection?: boolean): Promise<RefinementOutcome>
 }
 
 /**
@@ -104,6 +104,8 @@ export interface ContinuationPoint {
   readonly start: number
   readonly end: number
   readonly revision?: number
+  /** Restored period or newline inserted between the previous and next dictation segments. */
+  readonly joinPrefix?: string
 }
 
 export type ReplaceOutcome =
@@ -254,6 +256,7 @@ export async function runRefinement(
   original: string,
   signal: AbortSignal,
   trigger: 'manual' | 'auto',
+  selection?: boolean,
 ): Promise<RefinementOutcome> {
   if (signal.aborted) return { status: 'cancelled' }
   let onAbort: (() => void) | undefined
@@ -262,7 +265,7 @@ export async function runRefinement(
     signal.addEventListener('abort', onAbort, { once: true })
   })
   const call = Promise.resolve()
-    .then(() => provider.refine(original, signal, trigger))
+    .then(() => selection ? provider.refine(original, signal, trigger, true) : provider.refine(original, signal, trigger))
     .catch((): RefinementOutcome => ({ status: signal.aborted ? 'cancelled' : 'failed' }))
   let result: RefinementOutcome
   try { result = await Promise.race([call, cancelled]) }
@@ -480,11 +483,19 @@ function mergePrepared(previous: PassageEntry, prepared: PassageEntry, separator
   return { original, diff, outcome: { status: 'polished', items, ...merged } }
 }
 
-function mergeAnchored(previous: PassageEntry & { readonly anchor: PassageAnchor }, prepared: PassageEntry, anchor: PassageAnchor) {
+function mergeAnchored(
+  previous: PassageEntry & { readonly anchor: PassageAnchor },
+  prepared: PassageEntry,
+  anchor: PassageAnchor,
+  joinPrefix = '',
+) {
   if (anchor.start !== previous.anchor.end) return
   const left = edgeSpaces(previous.anchor.fragment, bodyOf(previous))
-  const right = edgeSpaces(anchor.fragment, bodyOf(prepared))
-  const merged = left && right ? mergePrepared(previous, prepared, left.right + right.left) : undefined
+  const body = bodyOf(prepared)
+  const prefixed = joinPrefix ? edgeSpaces(anchor.fragment, joinPrefix + body) : undefined
+  const right = prefixed ?? edgeSpaces(anchor.fragment, body)
+  const extraPrefix = prefixed ? joinPrefix : ''
+  const merged = left && right ? mergePrepared(previous, prepared, left.right + right.left + extraPrefix) : undefined
   if (!merged) return
   return {
     ...merged,
@@ -495,8 +506,13 @@ function mergeAnchored(previous: PassageEntry & { readonly anchor: PassageAnchor
   }
 }
 
-function mergePending(previous: PassageEntry & { readonly anchor: PassageAnchor }, prepared: PassageEntry, pending: PendingAnchor) {
-  const merged = mergePrepared(previous, prepared, '')
+function mergePending(
+  previous: PassageEntry & { readonly anchor: PassageAnchor },
+  prepared: PassageEntry,
+  pending: PendingAnchor,
+  joinPrefix = '',
+) {
+  const merged = mergePrepared(previous, prepared, joinPrefix)
   if (!merged) return
   const { draft, fragment, start, end } = previous.anchor
   return {
@@ -749,7 +765,7 @@ export function createPassageRefinement(
     const pending = entry.pending = new AbortController()
     emit()
     const stop = entry.scope ? AbortSignal.any([entry.scope.signal, pending.signal]) : pending.signal
-    const outcome = await runRefinement(entry.plan, entry.original, stop, trigger)
+    const outcome = await runRefinement(entry.plan, entry.original, stop, trigger, entry.selected)
     if (pending.signal.aborted || passage !== entry) return
     entry.pending = undefined
     if (!sync() || passage !== entry) return
@@ -785,9 +801,9 @@ export function createPassageRefinement(
     }
     if ('anchor' in target) {
       entry.anchor = target.anchor
-      if (previous) Object.assign(entry, mergeAnchored(previous, entry, target.anchor))
+      if (previous) Object.assign(entry, mergeAnchored(previous, entry, target.anchor, continueAt?.joinPrefix))
     } else {
-      const continuation = previous && mergePending(previous, entry, target.pending)
+      const continuation = previous && mergePending(previous, entry, target.pending, continueAt?.joinPrefix)
       entry.pendingAnchor = continuation ? { ...target.pending, continuation } : target.pending
     }
     passage = entry
@@ -819,7 +835,7 @@ export function createPassageRefinement(
     await apply('auto')
     if (passage !== entry || !previous || !settled(previous) || !passage.anchor) return
     if (passage.anchor.draft.slice(0, previous.anchor.end) !== previous.anchor.draft.slice(0, previous.anchor.end)) return
-    const merged = mergeAnchored(previous, passage, passage.anchor)
+    const merged = mergeAnchored(previous, passage, passage.anchor, continueAt?.joinPrefix)
     if (!merged) return
     Object.assign(passage, merged)
     emit()

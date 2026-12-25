@@ -287,7 +287,7 @@ test('automatic refinement cannot overwrite a manual edit or outlive settings ch
   }
 })
 
-test('one plan handles automatic timeout, manual retry and local history for the exact transcript', async () => {
+test('one plan handles automatic timeout, manual retry and local history for the normalized transcript', async () => {
   const { runtime, voice, editor, speech, edit } = fixture()
   editor.sessionId = 's'
   editor.workspaceId = 'w'
@@ -309,7 +309,7 @@ test('one plan handles automatic timeout, manual retry and local history for the
   })
   await voice.start()
   await voice.stop()
-  assert.equal(editor.getDraft(), `前${transcript}后`)
+  assert.equal(editor.getDraft(), `前${original}后`)
   const timedOut = voice.getSnapshot()
   assert.ok(timedOut.phase === 'idle' && timedOut.action?.kind === 'timeout')
   assert.equal(signals[0]?.aborted, false)
@@ -318,9 +318,9 @@ test('one plan handles automatic timeout, manual retry and local history for the
   edit('追加。' + editor.getDraft())
   edit(editor.getDraft() + '。再追加')
   voice.toggleEdit()
-  assert.equal(editor.getDraft(), `追加。前${transcript}后。再追加`)
+  assert.equal(editor.getDraft(), `追加。前${original}后。再追加`)
   voice.toggleEdit()
-  assert.deepEqual(calls, ['s/w', `auto/${transcript}`, `manual/${transcript}`])
+  assert.deepEqual(calls, ['s/w', `auto/${original}`, `manual/${original}`])
   voice.clearAction()
   assert.equal(signals[0].aborted, true)
 })
@@ -1345,4 +1345,84 @@ test('standby host-local providers prewarm once recording starts, and failures n
   assert.deepEqual(prepared, ['selected', 'selected'])
   assert.equal(voice.getSnapshot().phase, 'idle')
   assert.equal(editor.getDraft(), `前${original}后`)
+})
+
+test('stage 1 post-processing runs in raw, manual, and auto modes, restores periods across continuations, and clamps singleLine', async () => {
+  const setupCaret = () => {
+    const f = fixture()
+    let caret = { start: 0, end: 0 }
+    const baseInsert = f.editor.insertText
+    f.editor.getRange = () => caret
+    f.editor.insertText = (text, range) => {
+      const result = baseInsert(text, range)
+      if (result.kind === 'inserted') caret = { start: result.end, end: result.end }
+      return result
+    }
+    f.edit('', caret)
+    return { ...f, setCaret: (start: number, end = start) => { caret = { start, end } } }
+  }
+
+  // 1. Raw mode with inline + smartOmitPeriod: 1st sentence omits period; continuous 2nd restores 1st and keeps 2nd.
+  {
+    const { voice, editor, speech, runtime } = setupCaret()
+    runtime.setPostProcessPlan(() => ({ smartOmitPeriod: true, sentenceSeparator: 'inline' }))
+    let idx = 0
+    speech.transcribe = async () => success(idx++ === 0 ? '第一句。 ' : '第二句。')
+    await voice.start(); await voice.stop()
+    assert.equal(editor.getDraft(), '第一句')
+    await voice.start(); await voice.stop()
+    assert.equal(editor.getDraft(), '第一句。第二句。')
+  }
+
+  // 2. Newline + smartOmitPeriod omits plain periods on every line, preserving ? and !.
+  {
+    const { voice, editor, speech, runtime } = setupCaret()
+    runtime.setPostProcessPlan(() => ({ smartOmitPeriod: true, sentenceSeparator: 'newline' }))
+    let idx = 0
+    speech.transcribe = async () => success(idx++ === 0 ? '第一句。 真的吗？' : '第二句。')
+    await voice.start(); await voice.stop()
+    assert.equal(editor.getDraft(), '第一句\n真的吗？')
+    await voice.start(); await voice.stop()
+    assert.equal(editor.getDraft(), '第一句\n真的吗？\n第二句')
+  }
+
+  // 3. singleLine clamps newline back to inline (keeping periods on multi-sentence inline output).
+  {
+    const { voice, editor, speech, runtime } = setupCaret()
+    editor.singleLine = true
+    runtime.setPostProcessPlan(() => ({ smartOmitPeriod: true, sentenceSeparator: 'newline' }))
+    let idx = 0
+    speech.transcribe = async () => success(idx++ === 0 ? '第一句。' : '第二句。')
+    await voice.start(); await voice.stop()
+    assert.equal(editor.getDraft(), '第一句')
+    await voice.start(); await voice.stop()
+    assert.equal(editor.getDraft(), '第一句。第二句。')
+  }
+
+  // 4. Manual and auto refinement receive Stage 1 text, and selection polish passes selection=true.
+  {
+    const { voice, editor, speech, runtime, edit, setCaret } = setupCaret()
+    runtime.setPostProcessPlan(() => ({ smartOmitPeriod: true, sentenceSeparator: 'inline' }))
+    const seen: { text: string; trigger: string; selection?: boolean }[] = []
+    editor.refinement = {
+      model: 'mock',
+      automatic: false,
+      async refine(text, _signal, trigger, selection) {
+        seen.push({ text, trigger, selection })
+        return { status: 'unchanged' }
+      },
+    }
+    speech.transcribe = async () => success('热词行为。 顺便确认。')
+    await voice.start(); await voice.stop()
+    assert.equal(editor.getDraft(), '热词行为。顺便确认。')
+    await voice.apply()
+    assert.deepEqual(seen[0], { text: '热词行为。顺便确认。', trigger: 'manual', selection: undefined })
+
+    // Selection polish sends exact selection with selection=true without Stage 1 normalization.
+    setCaret(0, 8)
+    edit('保留原文。 空格', { start: 0, end: 8 })
+    voice.select()
+    await voice.apply()
+    assert.deepEqual(seen[1], { text: '保留原文。 空格', trigger: 'manual', selection: true })
+  }
 })

@@ -10,7 +10,12 @@
 新接口在发布前使用[本地构建和链接](README.md#local-development)，先构建相邻的 Draft Match。
 消费插件把本包列为开发依赖，由客户端构建内联。
 在客户端 `apply` 中调用一次 `connectVoice(ctx)`，把返回值作为 `runtime` 传给各个编辑器。
-它跟随可选的 `remote.speech` 服务、语音设置页和润色计划，并随 `ctx` 一起释放。
+它跟随可选的 `remote.speech` 服务、语音设置页、语音后处理偏好（`miorin/dictation-refine/post-process`）和润色计划，
+并随 `ctx` 一起释放。
+每次语音转写在落盘或润色之前都会在本地经过词元保真的句子列表后处理（`postProcessTranscript` / `formatUtterance`），
+原文模式同样生效。
+不接受换行的编辑器传入 `singleLine: true`，自动将 `sentenceSeparator: 'newline'` 回退为 `'inline'`。
+选区润色不经过语音后处理，并向 `refine(...)` 传入 `selection = true`。
 语音服务挂载前不显示麦克风。选区润色与原位对照不依赖语音服务，因此始终渲染 `<VoiceControls>` 或 `<VoiceTrigger>`，
 不要用 `voice.available` 整体隐藏；它只表示能否听写。
 录音使用浏览器默认麦克风。DSH 的原生录音设备选择保存在原生界面内部。
