@@ -44,4 +44,5 @@ export type SpeechRemoteResult<T> =
 export interface SpeechRemote {
   catalog(): Promise<SpeechRemoteResult<SpeechCatalog>>
   transcribe(request: SpeechRequest, signal?: AbortSignal): Promise<SpeechRemoteResult<SpeechTranscript>>
+  prepare?(providerId: string): Promise<SpeechRemoteResult<void>>
 }

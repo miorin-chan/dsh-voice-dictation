@@ -206,6 +206,7 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
     if (!provider || !['ready', 'standby', 'waking'].includes(provider.preparation.phase)) return notice('notReady')
     const cloud = provider.location === 'cloud'
     const waking = provider.preparation.phase === 'waking'
+    const shouldPrewarm = !cloud && provider.preparation.phase === 'standby'
     run.target = {
       providerId: selection.providerId, language: selection.language, cloud, waking,
       maxDurationSeconds: maxDurationSeconds > 0 && Number.isFinite(maxDurationSeconds) ? maxDurationSeconds : 120,
@@ -215,6 +216,7 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
       const recording = run.recording = runtime.createRecording()
       await recording.start(error => captureFailed(run, error))
       if (!active(run)) return
+      if (shouldPrewarm) runtime.prepare(selection.providerId)
       run.timer = setTimeout(() => { if (current === run) void stop() }, run.target.maxDurationSeconds * 1000)
       publish({ phase: 'recording', recording, startedAt: Date.now(), cloud, waking })
     } catch (error) {

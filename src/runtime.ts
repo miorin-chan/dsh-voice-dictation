@@ -99,6 +99,13 @@ export class VoiceRuntime {
     return this.speech.transcribe(request, signal)
   }
 
+  prepare(providerId: string): void {
+    if (typeof this.speech?.prepare !== 'function') return
+    try {
+      void this.speech.prepare(providerId).catch(() => {})
+    } catch { /* best-effort prewarm */ }
+  }
+
   createRecording(): VoiceRecordingHandle {
     return this.recordingFactory()
   }

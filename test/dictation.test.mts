@@ -27,7 +27,7 @@ function fixture() {
     amplitude: () => 0, async dispose() { disposed++ },
   }
   const runtime = new VoiceRuntime(() => recording)
-  const provider = { id: 'selected', name: 'test', languages: ['zh'], location: 'cloud' as const, preparation: { phase: 'ready' } }
+  const provider = { id: 'selected', name: 'test', languages: ['zh'], location: 'cloud' as 'cloud' | 'host-local', preparation: { phase: 'ready' } }
   const selection = { providerId: provider.id, language: 'zh' }
   const catalog = { providers: [provider], selection, maxDurationSeconds: 2, maxAudioBytes: 1 }
   const speech: SpeechRemote = { async catalog() { return { ok: true, value: catalog } }, async transcribe() { return success() } }
@@ -1281,4 +1281,68 @@ test('permission denial stays dismissible by editing or non-blank selection whil
   const stillFailed = voice.getSnapshot()
   assert.ok(stillFailed.phase === 'notice' && stillFailed.reason === 'failed')
   voice.cancel()
+})
+
+test('standby host-local providers prewarm once recording starts, and failures never block dictation', async () => {
+  const { voice, editor, provider, speech, recording } = fixture()
+  const prepared: string[] = []
+  speech.prepare = async id => { prepared.push(id); return { ok: true, value: undefined } }
+
+  // standby host-local waits until recording.start resolves before calling prepare.
+  provider.location = 'host-local'
+  provider.preparation.phase = 'standby'
+  const gate = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<void>()
+  recording.start = () => { started.resolve(); return gate.promise }
+  const startWork = voice.start()
+  await started.promise
+  assert.deepEqual([...prepared], [])
+  gate.resolve()
+  await startWork
+  assert.equal(voice.getSnapshot().phase, 'recording')
+  assert.deepEqual(prepared, ['selected'])
+  voice.cancel()
+
+  // ready, waking, and cloud (even standby) providers never call prepare.
+  recording.start = async () => {}
+  for (const [location, phase] of [
+    ['host-local', 'ready'],
+    ['host-local', 'waking'],
+    ['cloud', 'standby'],
+    ['cloud', 'ready'],
+  ] as const) {
+    provider.location = location
+    provider.preparation.phase = phase
+    await voice.start()
+    assert.equal(voice.getSnapshot().phase, 'recording')
+    voice.cancel()
+  }
+  assert.deepEqual(prepared, ['selected'])
+
+  // Failed or cancelled recording.start never calls prepare.
+  provider.location = 'host-local'
+  provider.preparation.phase = 'standby'
+  recording.start = async () => { throw new RecordingError('permission') }
+  await voice.start()
+  assert.deepEqual(voice.getSnapshot(), { phase: 'notice', reason: 'permission' })
+  voice.cancel()
+  const cancelGate = Promise.withResolvers<void>()
+  const cancelStarted = Promise.withResolvers<void>()
+  recording.start = () => { cancelStarted.resolve(); return cancelGate.promise }
+  const cancelledWork = voice.start()
+  await cancelStarted.promise
+  voice.cancel()
+  cancelGate.resolve()
+  await cancelledWork
+  assert.deepEqual(prepared, ['selected'])
+
+  // A rejecting prepare promise is swallowed cleanly and dictation completes.
+  recording.start = async () => {}
+  speech.prepare = async id => { prepared.push(id); throw new Error('warmup failed') }
+  await voice.start()
+  assert.equal(voice.getSnapshot().phase, 'recording')
+  await voice.stop()
+  assert.deepEqual(prepared, ['selected', 'selected'])
+  assert.equal(voice.getSnapshot().phase, 'idle')
+  assert.equal(editor.getDraft(), `前${original}后`)
 })

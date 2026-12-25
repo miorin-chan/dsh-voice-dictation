@@ -46,9 +46,17 @@ test('VoiceRuntime forwards to the attached service and reports unavailable with
   assert.ok(runtime.createRecording() instanceof Recording)
   assert.deepEqual(await runtime.catalog(), unavailable)
   assert.deepEqual(await runtime.transcribe({ audioBase64: 'AA==' }), unavailable)
+  assert.doesNotThrow(() => runtime.prepare('local'))
 
+  const prepared: string[] = []
   const service: SpeechRemote = { ...speech, transcribe: (...args) => { seen.push(args); return speech.transcribe(...args) } }
   runtime.attach(service)
+  assert.doesNotThrow(() => runtime.prepare('local'))
+  service.prepare = async id => { prepared.push(id); return { ok: true, value: undefined } }
+  runtime.prepare('local')
+  service.prepare = () => { throw new Error('sync failure') }
+  assert.doesNotThrow(() => runtime.prepare('local'))
+  assert.deepEqual(prepared, ['local'])
   assert.deepEqual(await runtime.catalog(), { ok: true, value: catalog })
   assert.equal((await runtime.transcribe({ audioBase64: 'AA==' }, signal)).ok, true)
   assert.deepEqual(seen, [[{ audioBase64: 'AA==' }, signal]])
