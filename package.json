@@ -1,6 +1,6 @@
 {
   "name": "@miorin/dsh-voice-dictation",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "license": "MIT",
   "type": "module",
   "description": "Shared speech capture, transcript review and React dictation controls for DeepSeek Harness editors.",
@@ -51,7 +51,7 @@
   },
   "devDependencies": {
     "@miorin/draft-match": "0.1.0",
-    "@miorin/text-morphisms": "link:../text-morphisms",
+    "@miorin/text-morphisms": "0.1.0",
     "@types/node": "22.20.5",
     "@types/react": "19.3.3",
     "esbuild": "0.28.2",

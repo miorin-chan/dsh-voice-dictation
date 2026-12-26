@@ -12,8 +12,8 @@ importers:
         specifier: 0.1.0
         version: 0.1.0
       '@miorin/text-morphisms':
-        specifier: link:../text-morphisms
-        version: link:../text-morphisms
+        specifier: 0.1.0
+        version: 0.1.0
       '@types/node':
         specifier: 22.20.5
         version: 22.20.5
@@ -189,6 +189,15 @@ packages:
     resolution: {integrity: sha512-3ZalG6nWTLrE1oB4J/aKkmPpVVpu8tpaic43XA2+J9gcl1ukwqewVD8gytsCFLNZxQL2ax7kWxmqNvjDSRhQAQ==}
     engines: {node: '>=22.18.0'}
 
+  '@miorin/text-morphisms@0.1.0':
+    resolution: {integrity: sha512-j1XLO/jzn08A2Duxqc5npLBWylhanma/fa4+gZwd37xWo9jjQUgIzTNdSYuevJyeDk+K0UrDXzSWg7vzGUEKzw==}
+    engines: {node: '>=22.18.0'}
+    peerDependencies:
+      react: ^18.3.0 || ^19.0.0
+    peerDependenciesMeta:
+      react:
+        optional: true
+
   '@types/node@22.20.5':
     resolution: {integrity: sha512-U2+DNr+wSjpsTS/wZGYHq7GcwfuSmKiKvoPvK22zwTlRhU91yOniN4qRR5KhIjvif7ysw/dz/hKmfDH0Ris4aA==}
 
@@ -292,6 +301,8 @@ snapshots:
     optional: true
 
   '@miorin/draft-match@0.1.0': {}
+
+  '@miorin/text-morphisms@0.1.0': {}
 
   '@types/node@22.20.5':
     dependencies:

@@ -2,7 +2,7 @@
 
 All notable changes to `@miorin/dsh-voice-dictation` will be documented in this file.
 
-## Unreleased
+## 0.2.2 — 2026-12-26
 
 - Add list-based voice transcript post-processing (`utterance.ts`): always cleans cross-engine punctuation artifacts
   and parses sentences before insertion or refinement while verifying strict lexical invariance;
