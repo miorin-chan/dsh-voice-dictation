@@ -144,7 +144,7 @@ if (check) {
         const act = actual.get(key)
         return exp === undefined || act === undefined || !exp.equals(act)
       })
-    for (const key of stale) console.error(`dist/${key} is missing, extra, or stale. Run npm run build.`)
+    for (const key of stale) console.error(`dist/${key} is missing, extra, or stale. Run pnpm run build.`)
     if (stale.length > 0) process.exitCode = 1
   } finally {
     await rm(stage, { recursive: true, force: true })
