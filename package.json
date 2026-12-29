@@ -43,11 +43,11 @@
   },
   "scripts": {
     "build": "node scripts/build.mts",
-    "prepare": "npm run build 1>&2",
+    "prepare": "pnpm run build 1>&2",
     "typecheck": "tsc -p tsconfig.json",
     "test:unit": "node --test",
-    "test": "npm run build && npm run test:unit",
-    "check": "npm run build && npm run typecheck && npm run test:unit && node scripts/build.mts --check"
+    "test": "pnpm run build && pnpm run test:unit",
+    "check": "pnpm run build && pnpm run typecheck && pnpm run test:unit && node scripts/build.mts --check"
   },
   "dsh": {
     "build": {
