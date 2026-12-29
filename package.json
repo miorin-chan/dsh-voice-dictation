@@ -49,6 +49,14 @@
     "test": "npm run build && npm run test:unit",
     "check": "npm run build && npm run typecheck && npm run test:unit && node scripts/build.mts --check"
   },
+  "dsh": {
+    "build": {
+      "bundleEntries": {
+        "entries": ["src/refinement.ts", "src/passage-diff.ts"],
+        "external": ["./passage-diff.js"]
+      }
+    }
+  },
   "devDependencies": {
     "@miorin/draft-match": "0.1.0",
     "@miorin/text-morphisms": "0.1.0",
