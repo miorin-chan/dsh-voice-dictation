@@ -752,13 +752,23 @@ export function createPassageRefinement(
   let glossaryVerifying: AbortController | undefined
   let publishedSignature = ''
 
-  function existingEditSpans(entry: PassageEntry | undefined, draft: string): TextRange[] {
+  function existingEditSpans(
+    entry: PassageEntry | undefined,
+    draft: string,
+  ): { start: number; end: number; skipped: boolean; after: string }[] {
     if (!entry?.diff || !entry.anchor || entry.anchor.draft !== draft) return []
-    const spans: TextRange[] = []
+    const spans: { start: number; end: number; skipped: boolean; after: string }[] = []
     let cursor = entry.anchor.start
     for (const seg of entry.diff) {
       const len = shownText(seg).length
-      if (seg.kind === 'edit') spans.push({ start: cursor, end: cursor + len })
+      if (seg.kind === 'edit') {
+        spans.push({
+          start: cursor,
+          end: cursor + len,
+          skipped: seg.restored && seg.everActive === false,
+          after: seg.after,
+        })
+      }
       cursor += len
     }
     return spans
@@ -770,7 +780,11 @@ export function createPassageRefinement(
     return glossaryMatch.patches.filter(patch => {
       if (patch.start < 0 || patch.end <= patch.start || patch.end > draft.text.length) return false
       if (draft.text.slice(patch.start, patch.end).includes(COMPOSER_ATOM)) return false
-      return !occupied.some(span => patch.start < span.end && span.start < patch.end)
+      return !occupied.some(span => {
+        if (!(patch.start < span.end && span.start < patch.end)) return false
+        if (!span.skipped) return true
+        return span.start === patch.start && span.end === patch.end && span.after === patch.to
+      })
     })
   }
 

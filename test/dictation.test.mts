@@ -1532,6 +1532,21 @@ test('proactive glossary opens preselect:false without writing, remembers skippe
   assert.equal(draft, `查看 GitHub，介绍米奥林 ${'长'.repeat(40)}`)
   assert.equal(current()?.diff?.filter(s => s.kind === 'edit').some(s => s.before === 'github' && s.after === 'GitHub'), true)
   assert.equal(current()?.diff?.filter(s => s.kind === 'edit').some(s => s.before === '检查' && s.after === '查看'), true)
+
+  // Appending after a skipped alias allows a longer replacement at the same start offset.
+  controller.review(false)
+  const beforeExtend = draft.indexOf('米奥林')
+  draft = draft.slice(0, beforeExtend + 3) + '插件' + draft.slice(beforeExtend + 3)
+  revision++
+  controller.sync()
+  controller.proactive({
+    version: 'v1', label: '术语校对',
+    patches: [{ start: beforeExtend, end: beforeExtend + 5, to: 'Miorin Plugin', preselect: true, source: 'global' }],
+    sourceTitle: s => `术语 · ${s}`,
+  })
+  assert.equal(current()?.glossary?.count, 1)
+  await controller.applyGlossary()
+  assert.ok(draft.includes('Miorin Plugin'))
 })
 
 test('projectComposerDraft keeps real text-ref characters as protected ranges and aligns chip/quote labels', () => {
