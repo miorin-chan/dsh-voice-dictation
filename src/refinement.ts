@@ -256,11 +256,11 @@ function diffFromOutcome(
   const items: { start: number; end: number; seg: PassageSegment }[] = []
   for (const edit of state.edits) {
     const steps = edit.steps.map(({ nodeId, morphismId, text }) => {
-      const patchSource = nodeId ? edit.provenance.find(p => p.nodeId === nodeId)?.meta?.source : undefined
-      const title = (patchSource && plan.stepTitle?.(patchSource)?.trim())
-        || (morphismId && plan.stepTitle?.(morphismId)?.trim())
-        || patchSource
-        || morphismId
+      const patchSource = morphismId === 'glossary-suggestions' && nodeId
+        ? edit.provenance.find(p => p.nodeId === nodeId)?.meta?.source
+        : undefined
+      const lookupKey = patchSource || morphismId
+      const title = (lookupKey && plan.stepTitle?.(lookupKey)?.trim()) || lookupKey
       return {
         nodeId, morphismId, text,
         ...(title ? { title } : {}),
@@ -284,10 +284,8 @@ function diffFromOutcome(
   }
   for (const suggestion of state.suggestions) {
     if (suggestion.superseded) continue
-    const sourceKey = suggestion.meta?.source || suggestion.morphismId
-    const title = (sourceKey && plan.stepTitle?.(sourceKey)?.trim())
-      || (suggestion.morphismId && plan.stepTitle?.(suggestion.morphismId)?.trim())
-      || sourceKey
+    const lookupKey = (suggestion.morphismId === 'glossary-suggestions' && suggestion.meta?.source) || suggestion.morphismId
+    const title = (lookupKey && plan.stepTitle?.(lookupKey)?.trim()) || lookupKey
     items.push({
       start: suggestion.start,
       end: suggestion.end,
@@ -943,8 +941,11 @@ export function createPassageRefinement(
       return
     }
     const slice = draft.slice(range.start, range.end)
-    const beforeDiff = entry.diff && passageText(entry.diff) === slice ? entry.diff
-      : passageText(restoreAll(diff, true)) === slice ? restoreAll(diff, true) : undefined
+    const needsPlainEdits = /[\r\n\ufffc]/.test(slice) || /[\r\n\ufffc]/.test(text)
+    const beforeDiff = needsPlainEdits
+      ? (entry.diff && passageText(entry.diff) === slice ? entry.diff
+        : passageText(restoreAll(diff, true)) === slice ? restoreAll(diff, true) : undefined)
+      : undefined
     const planned = host.replaceEdits && beforeDiff ? planPlainEdits(beforeDiff, diff, range.start, draft) : undefined
     const result = planned ? host.replaceEdits!(planned, range.revision) : host.replace(text, range)
     if (passage !== entry) return

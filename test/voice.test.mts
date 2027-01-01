@@ -565,7 +565,7 @@ test('full-round shapes opt out of the smooth corners the host theme gives every
 })
 
 test('partial replaceEdits returning pending preserves the full passage anchor across subsequent toggles', async () => {
-  let draft = '检查 github 和米奥林'
+  let draft = '检查 github\n和米奥林'
   let revision = 1
   const controller = createPassageRefinement(
     () => ({
@@ -594,11 +594,55 @@ test('partial replaceEdits returning pending preserves the full passage anchor a
     ],
   })
   await controller.applyGlossary()
-  assert.equal(draft, '检查 GitHub 和米奥林')
+  assert.equal(draft, '检查 GitHub\n和米奥林')
   controller.sync()
   controller.toggle(2)
-  assert.equal(draft, '检查 GitHub 和Miorin')
+  assert.equal(draft, '检查 GitHub\n和Miorin')
   controller.sync()
   controller.toggle()
-  assert.equal(draft, '检查 github 和米奥林')
+  assert.equal(draft, '检查 github\n和米奥林')
+})
+
+test('spaced-acronyms trace prefers morphism stepTitle over internal meta.source', () => {
+  let draft = 'a p i'
+  const controller = createPassageRefinement(
+    () => ({
+      readDraft: () => ({ text: draft }),
+      replace(text, range) {
+        draft = draft.slice(0, range.start) + text + draft.slice(range.end)
+        return { kind: 'applied', anchor: { draft, fragment: text, start: range.start, end: range.start + text.length } }
+      },
+    }),
+    () => {},
+  )
+  controller.attach({
+    plan: {
+      model: 'acronyms',
+      stepTitle: id => id === 'spaced-acronyms' ? 'Acronym Join' : id,
+      refine: async () => ({ status: 'unchanged' }),
+    },
+    original: 'a p i',
+    showing: 'refined',
+    outcome: {
+      status: 'polished',
+      text: 'API',
+      trace: {
+        original: 'a p i',
+        output: 'API',
+        aborted: false,
+        steps: [{
+          nodeId: 'n1',
+          morphismId: 'spaced-acronyms',
+          status: 'applied',
+          before: 'a p i',
+          after: 'API',
+          patches: [{ start: 0, end: 5, to: 'API', preselect: true, meta: { source: 'curated' } }],
+          meta: [],
+          durationMs: 0,
+        }],
+      },
+    },
+  }, { anchor: { draft, fragment: 'API', start: 0, end: 3 } })
+  const edit = controller.read()?.diff?.find(seg => seg.kind === 'edit')
+  assert.equal(edit?.steps?.at(-1)?.title, 'Acronym Join')
 })

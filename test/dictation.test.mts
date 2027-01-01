@@ -1509,7 +1509,7 @@ test('proactive glossary opens preselect:false without writing, remembers skippe
   await controller.applyGlossary()
   assert.equal(writes, 1)
   assert.equal(draft, '检查 GitHub，介绍米奥林')
-  assert.deepEqual(replaceEditsCalls[0], [{ start: 3, end: 9, text: 'GitHub' }])
+  assert.equal(replaceEditsCalls.length, 0)
   assert.equal(current()?.diff?.filter(s => s.kind === 'edit').length, 2)
   assert.deepEqual(
     current()?.diff?.filter(s => s.kind === 'edit').map(s => s.steps?.[1]?.title),
