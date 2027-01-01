@@ -958,11 +958,17 @@ export function createPassageRefinement(
       // The editor reports its new text later. Repeated wording stays traceable while that text matches this edit.
       const { fragment } = result.pending
       const next = planned ? applyPlainEditsToText(draft, planned) : draft.slice(0, range.start) + fragment + draft.slice(range.end)
+      const expectedFragment = merged ? passageText(merged.diff) : planned ? text : fragment
+      const expectedStart = merged ? merged.start : range.start
       entry.pendingAnchor = {
         ...result.pending,
-        expected: merged
-          ? { draft: next, fragment: passageText(merged.diff), start: merged.start, end: merged.end }
-          : { draft: next, fragment, start: range.start, end: range.start + fragment.length },
+        fragment: expectedFragment,
+        expected: {
+          draft: next,
+          fragment: expectedFragment,
+          start: expectedStart,
+          end: expectedStart + expectedFragment.length,
+        },
       }
     }
     entry.prior = undefined

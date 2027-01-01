@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readdir, readFile } from 'node:fs/promises'
 import test from 'node:test'
 import {
-  Recording, VoiceRuntime, connectVoice, encodeAudioBase64, encodeWave, type DictationAction, type SpeechRemote, type VoiceContext,
+  Recording, VoiceRuntime, connectVoice, createPassageRefinement, encodeAudioBase64, encodeWave, type DictationAction, type SpeechRemote, type VoiceContext,
 } from '../dist/index.js'
 import { createRefinementControls, createVoiceControls, refinementMessages, voiceMessages } from '../dist/react.js'
 
@@ -562,4 +562,43 @@ test('full-round shapes opt out of the smooth corners the host theme gives every
     assert.match(source, /borderRadius: '50%'/, name)
     assert.deepEqual(unpaired(source), [], name)
   }
+})
+
+test('partial replaceEdits returning pending preserves the full passage anchor across subsequent toggles', async () => {
+  let draft = '检查 github 和米奥林'
+  let revision = 1
+  const controller = createPassageRefinement(
+    () => ({
+      readDraft: () => ({ text: draft, revision }),
+      replace() { return { kind: 'failed' } },
+      replaceEdits(edits, rev) {
+        assert.equal(rev, revision)
+        let next = draft
+        for (let i = edits.length - 1; i >= 0; i--) {
+          next = next.slice(0, edits[i].start) + edits[i].text + next.slice(edits[i].end)
+        }
+        const fragment = edits.length === 1 ? edits[0].text : next.slice(edits[0].start, edits[edits.length - 1].end)
+        draft = next
+        revision += 1
+        return { kind: 'pending', pending: { fragment, afterRevision: rev ?? revision - 1 } }
+      },
+    }),
+    () => {},
+  )
+  controller.proactive({
+    version: 'v1',
+    label: '术语校对',
+    patches: [
+      { start: 3, end: 9, to: 'GitHub', preselect: true, source: 'base' },
+      { start: 11, end: 14, to: 'Miorin', preselect: false, source: 'global' },
+    ],
+  })
+  await controller.applyGlossary()
+  assert.equal(draft, '检查 GitHub 和米奥林')
+  controller.sync()
+  controller.toggle(2)
+  assert.equal(draft, '检查 GitHub 和Miorin')
+  controller.sync()
+  controller.toggle()
+  assert.equal(draft, '检查 github 和米奥林')
 })
