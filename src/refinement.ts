@@ -1097,6 +1097,7 @@ export function createPassageRefinement(
     const entry: PassageEntry = {
       plan,
       original: slice,
+      outcome: settled.outcome,
       reviewing: true,
       anchor: { draft: draft.text, fragment: slice, start: sliceStart, end: sliceEnd, revision: draft.revision },
       prior,

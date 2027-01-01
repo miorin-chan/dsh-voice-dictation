@@ -1569,3 +1569,49 @@ test('projectComposerDraft keeps real text-ref characters as protected ranges an
   const after = [{ kind: 'same' as const, text: '看 \ufffc ' }, { kind: 'edit' as const, before: 'github', after: 'GitHub', restored: false }]
   assert.deepEqual(planPlainEdits(before, after, 0, '看 \ufffc github'), [{ start: 4, end: 10, text: 'GitHub' }])
 })
+
+test('createVoiceDictation applies proactive glossary without editor refinement and preserves review across sync', async () => {
+  const runtime = new VoiceRuntime(() => { throw new Error('no capture') })
+  runtime.attachGlossary({
+    subscribe: () => () => {},
+    match({ text }) {
+      const patches = []
+      const gh = text.indexOf('github')
+      if (gh >= 0) patches.push({ start: gh, end: gh + 6, to: 'GitHub', preselect: true, source: 'base' })
+      const mi = text.indexOf('米奥林')
+      if (mi >= 0) patches.push({ start: mi, end: mi + 3, to: 'Miorin', preselect: false, source: 'global' })
+      return patches.length ? { version: 'v1', label: '术语校对', patches, sourceTitle: s => `术语 · ${s}` } : undefined
+    },
+  })
+  let draft = '检查 github 和米奥林'
+  const dictation = createVoiceDictation(runtime, () => ({
+    getDraft: () => draft,
+    getRange: () => ({ start: draft.length, end: draft.length }),
+    insertText(text, range) {
+      const next = insertTranscript(draft, text, range)
+      if (next.kind === 'inserted') draft = next.text
+      return next
+    },
+  }))
+  const action = () => {
+    const snap = dictation.getSnapshot()
+    return snap.phase === 'idle' ? snap.action : undefined
+  }
+  const stop = dictation.subscribe(() => {})
+  try {
+    dictation.sync()
+    assert.equal(action()?.kind, 'glossary')
+    await dictation.applyGlossary()
+    assert.equal(draft, '检查 GitHub 和米奥林')
+    assert.ok(action()?.review)
+    dictation.toggleEdit(2)
+    assert.equal(draft, '检查 GitHub 和Miorin')
+    dictation.sync()
+    assert.ok(action()?.review)
+    dictation.review(false)
+    dictation.sync()
+    assert.equal(action()?.kind, 'undo')
+  } finally {
+    stop()
+  }
+})
