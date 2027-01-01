@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { isVisibleEdit, passageText } from '../dist/index.js'
 import {
-  concatDiff, diffPassage, isRestored, rebaseDiff, restoreAll, toggleEdit, type PassageDiff,
+  concatDiff, diffPassage, hasReviewableEdit, isRestored, mergePassageDiffs, rebaseDiff, restoreAll, setEditStep, toggleEdit, type PassageDiff,
 } from '../dist/passage-diff.js'
 
 const edits = (diff: PassageDiff) => diff.flatMap(item => item.kind === 'edit' ? [[item.before, item.after]] : [])
@@ -101,4 +101,57 @@ test('rebasing a local edit keeps untouched suggestions, steps and advisories sw
   const deleted = diffPassage('先看绘画。', '先看。')
   assert.equal(passageText(rebaseDiff(deleted, 2, 2, '你')!), '先看你。')
   assert.ok(!rebaseDiff(deleted, 2, 2, '你')!.some(item => item.kind === 'edit'))
+})
+
+test('everActive keeps unadopted suggestions out of the compare button until adopted once', () => {
+  const suggestion: PassageDiff = [{
+    kind: 'edit', before: '米奥林', after: 'Miorin', restored: true, everActive: false,
+    steps: [{ nodeId: null, morphismId: null, text: '米奥林' }, { nodeId: 'g', morphismId: 'glossary', title: '术语', text: 'Miorin' }],
+    activeStep: 0,
+  }]
+  assert.equal(hasReviewableEdit(suggestion), false)
+  const adopted = toggleEdit(suggestion, 0)!
+  assert.equal(hasReviewableEdit(adopted), true)
+  const restored = setEditStep(adopted, 0, 0)!
+  assert.equal(hasReviewableEdit(restored), true, 'once adopted, toggling back keeps the edit reviewable')
+  assert.equal(hasReviewableEdit(restoreAll(suggestion, false)), true)
+})
+
+test('mergePassageDiffs accumulates edits across overlay and replace spans', () => {
+  const initialDraft = '检查 GitHub 的话，然后米奥林。'
+  const oldDiff: PassageDiff = [
+    { kind: 'edit', before: 'github', after: 'GitHub', restored: false, source: '术语 · 基础词库' },
+  ]
+  const glossaryOverlay: PassageDiff = [
+    { kind: 'edit', before: '米奥林', after: 'Miorin', restored: true, everActive: false, source: '术语 · 已选词库' },
+  ]
+  const merged = mergePassageDiffs(
+    initialDraft,
+    { start: 3, end: 9, diff: oldDiff },
+    { origStart: 15, origEnd: 18, diff: glossaryOverlay },
+    'overlay',
+  )!
+  assert.equal(merged.start, 3)
+  assert.equal(merged.end, 18)
+  assert.equal(passageText(merged.diff), 'GitHub 的话，然后米奥林')
+  assert.deepEqual(merged.diff.filter(s => s.kind === 'edit').map(s => s.source), ['术语 · 基础词库', '术语 · 已选词库'])
+
+  // A selection polish touching only `然后` inside a wider range keeps `GitHub` intact.
+  const wider = mergePassageDiffs(
+    initialDraft,
+    { start: 3, end: 9, diff: oldDiff },
+    { origStart: 0, origEnd: 15, diff: [{ kind: 'same', text: '检查 GitHub 的话，' }, { kind: 'edit', before: '然后', after: '', restored: false, source: 'LLM' }] },
+    'overlay',
+  )!
+  assert.equal(passageText(wider.diff), '检查 GitHub 的话，')
+  assert.deepEqual(wider.diff.filter(s => s.kind === 'edit').map(s => s.source), ['术语 · 基础词库', 'LLM'])
+
+  // Replacing a new dictation elsewhere preserves earlier edits outside that span.
+  const replaced = mergePassageDiffs(
+    'GitHub 前',
+    { start: 0, end: 6, diff: oldDiff },
+    { origStart: 8, origEnd: 8, diff: [{ kind: 'edit', before: '嗯，', after: '', restored: false, source: 'Dictation' }] },
+    'replace',
+  )!
+  assert.deepEqual(replaced.diff.filter(s => s.kind === 'edit').map(s => s.source), ['术语 · 基础词库', 'Dictation'])
 })

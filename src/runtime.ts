@@ -35,11 +35,41 @@ export type VoicePostProcessPlan = (
   signal: AbortSignal,
 ) => Promise<VoicePostProcessOptions | undefined> | VoicePostProcessOptions | undefined
 
+export interface GlossaryCandidatePatch {
+  readonly start: number
+  readonly end: number
+  readonly to: string
+  readonly preselect: boolean
+  readonly source: string
+  readonly muteKey?: string
+}
+
+export interface GlossaryDraftMatch {
+  readonly version: string
+  readonly label?: string
+  readonly errorNotice?: string
+  readonly patches: readonly GlossaryCandidatePatch[]
+  readonly sourceTitle?: (source: string) => string
+  readonly verify?: (signal: AbortSignal) => Promise<boolean>
+}
+
+export interface VoiceGlossaryService {
+  subscribe(listener: () => void): () => void
+  match(input: {
+    readonly sessionId?: string
+    readonly workspaceId?: string | null
+    readonly text: string
+    readonly protectedRanges?: readonly { readonly start: number; readonly end: number }[]
+  }): GlossaryDraftMatch | undefined
+}
+
 export class VoiceRuntime {
   private speech: SpeechRemote | null = null
   private openSettingsFn: (() => void) | undefined
   private readPlan?: VoiceRefinementPlan
   private readPostProcess?: VoicePostProcessPlan
+  private glossaryService: VoiceGlossaryService | null = null
+  private unsubscribeGlossary: (() => void) | undefined
   private readonly recordingFactory: () => VoiceRecordingHandle
   private snapshot: VoiceRuntimeSnapshot = DISABLED_SNAPSHOT
   private readonly listeners = new Set<() => void>()
@@ -99,6 +129,26 @@ export class VoiceRuntime {
     return this.readPostProcess
   }
 
+  attachGlossary(service: VoiceGlossaryService): void {
+    if (this.glossaryService === service) return
+    this.unsubscribeGlossary?.()
+    this.glossaryService = service
+    this.unsubscribeGlossary = service.subscribe(() => this.notify())
+    this.notify()
+  }
+
+  detachGlossary(service: VoiceGlossaryService): void {
+    if (this.glossaryService !== service) return
+    this.unsubscribeGlossary?.()
+    this.unsubscribeGlossary = undefined
+    this.glossaryService = null
+    this.notify()
+  }
+
+  get glossary(): VoiceGlossaryService | undefined {
+    return this.glossaryService ?? undefined
+  }
+
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
     return () => {
@@ -129,12 +179,16 @@ export class VoiceRuntime {
     return this.recordingFactory()
   }
 
+  private notify(): void {
+    for (const listener of [...this.listeners]) listener()
+  }
+
   private recompute(): void {
     const available = this.speech !== null
     const canOpenSettings = this.openSettingsFn !== undefined
     if (this.snapshot.available === available && this.snapshot.canOpenSettings === canOpenSettings) return
     this.snapshot = { available, canOpenSettings }
-    for (const listener of [...this.listeners]) listener()
+    this.notify()
   }
 }
 
@@ -178,6 +232,12 @@ export function connectVoice(ctx: VoiceContext): VoiceRuntime {
     const open = () => { navigation.openBundle('@deepseek-ai/dsh-experimental-voice-input-bundle') }
     runtime.setOpenSettings(open)
     scope.effect(() => () => runtime.clearOpenSettings(open), 'voice dictation: settings page')
+  })
+  ctx.inject(['miorinDraftGlossary'], scope => {
+    const glossary = scope.get('miorinDraftGlossary')
+    if (typeof glossary?.subscribe !== 'function' || typeof glossary?.match !== 'function') return
+    runtime.attachGlossary(glossary)
+    scope.effect(() => () => runtime.detachGlossary(glossary), 'voice dictation: draft glossary')
   })
   return runtime
 }

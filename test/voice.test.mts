@@ -127,12 +127,28 @@ test('connectVoice opens the voice bundle settings while navigation is available
   assert.equal(runtime.getSnapshot().canOpenSettings, false)
 })
 
-test('connectVoice reads the refinement plan until its context is disposed', async () => {
-  const { ctx, calls, dispose } = host()
+test('connectVoice reads the refinement plan and optional draft glossary until its context is disposed', async () => {
+  const { ctx, calls, dispose, mount } = host()
   const runtime = connectVoice(ctx)
   const { signal } = new AbortController()
   assert.equal(await runtime.refinementPlan?.('session', signal, 'workspace'), undefined)
   assert.deepEqual(calls, [['miorin/dictation-refine/plan', 'session', signal, 'workspace']])
+  let notified = 0
+  let listener: (() => void) | undefined
+  const unsub = runtime.subscribe(() => { notified++ })
+  const glossary = {
+    subscribe(fn: () => void) { listener = fn; return () => { if (listener === fn) listener = undefined } },
+    match: () => undefined,
+  }
+  const unmount = mount('miorinDraftGlossary', { miorinDraftGlossary: glossary })
+  assert.equal(runtime.glossary, glossary)
+  assert.equal(notified, 1)
+  listener?.()
+  assert.equal(notified, 2)
+  unmount()
+  assert.equal(runtime.glossary, undefined)
+  assert.equal(listener, undefined)
+  unsub()
   dispose()
   assert.equal(runtime.refinementPlan, undefined)
 })
@@ -167,10 +183,44 @@ function refinementControl(action: DictationAction, locale: string) {
   const tree = RefinementControls({
     action, apply() {}, toggle() {}, review() {}, editor: () => null, messages: refinementMessages(locale),
   }) as unknown as ControlNode
-  const [, tooltip, status] = tree.children
+  const [,, tooltip, status] = tree.children
   const [button] = tooltip.children
   return { tooltip, status, button, labels: [tooltip.props.label, button.props['aria-label'], status.children[0]] }
 }
+
+test('glossary triggers standalone or beside compare without distinguishing interaction mode', () => {
+  const calls: string[] = []
+  const { RefinementControls } = createRefinementControls({
+    useState: () => [undefined, () => {}],
+    createElement: (_: unknown, props: unknown, ...children: unknown[]) => ({ props: props ?? {}, children }),
+  } as never, {} as never, child => child as never)
+  const solo = RefinementControls({
+    action: { kind: 'glossary', model: '术语校对', original: '', items: [], glossary: { label: '术语校对', count: 2 } },
+    apply() { calls.push('apply') }, applyGlossary() { calls.push('glossary') },
+    toggle() {}, review() {}, editor: () => null, messages: refinementMessages('zh'),
+  }) as unknown as ControlNode
+  const soloTip = solo.children[2]
+  const soloButton = soloTip.children[0]
+  assert.equal(soloTip.props.label, '术语校对 · 2')
+  assert.equal(soloButton.props['data-voice-action'], 'glossary')
+  ;(soloButton.props.onClick as () => void)()
+  assert.deepEqual(calls, ['glossary'])
+
+  const paired = RefinementControls({
+    action: {
+      kind: 'undo', model: 'model', original: 'a', items: [],
+      diff: [{ kind: 'edit', before: 'a', after: 'A', restored: false }],
+      glossary: { label: '术语校对', count: 1 },
+    },
+    apply() { calls.push('apply') }, applyGlossary() { calls.push('glossary') },
+    toggle() {}, review() {}, editor: () => null, messages: refinementMessages('zh'),
+  }) as unknown as ControlNode
+  const glossaryTip = paired.children[0]
+  const compareTip = paired.children[2]
+  assert.equal(glossaryTip.props.label, '术语校对 · 1')
+  assert.equal(glossaryTip.children[0].props['data-voice-action'], 'glossary')
+  assert.equal(compareTip.children[0].props['data-voice-action'], 'compare')
+})
 
 test('reference counts are separate, omit zeros and label only automatic continuations as maxima', () => {
   const base = { kind: 'unchanged' as const, model: 'test', original: 'A', items: [] }
@@ -244,7 +294,7 @@ test('the action summarizes only active positioned warnings, including intermedi
       },
       apply() {}, toggle() {}, review() {}, editor: () => null, messages,
     }) as unknown as Node
-    const tooltip = tree.children[1], button = tooltip.children[0]
+    const tooltip = tree.children[2], button = tooltip.children[0]
     const hint = String(tooltip.props.label)
     assert.equal(String(button.props['aria-label']), hint.replaceAll('\n', ' · '))
     const dot = button.children[0].children.some(node => node && node.props['data-voice-warning'] === '')
@@ -284,7 +334,7 @@ test('review names each model and third-party step from the segment that produce
     const tooltip = overlay.type(overlay.props).children.find(child => child?.props?.role === 'tooltip')
     return JSON.stringify(tooltip?.children)
   }
-  assert.doesNotMatch(bubble(edit('first')), /first/, 'single source stays implicit')
+  assert.match(bubble(edit('first')), /first/, 'single edit always names its source')
   assert.match(bubble(edit('first'), edit('second')), /first/)
   index = 1
   assert.match(bubble(edit('first'), edit('second')), /second/)

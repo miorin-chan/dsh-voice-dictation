@@ -160,6 +160,13 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
     </svg>
   }
 
+  function GlossaryIcon() {
+    return <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor"
+      strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M2 14 6.5 3 11 14M4 10h5M11 9l2.2 2.2L18 5.5M2 17h9" />
+    </svg>
+  }
+
   function RefinementActivityRow({ model, onKeep, messages: m, rowRef }: {
     model: string
     onKeep: () => void
@@ -269,8 +276,7 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
     const hoveredEdit = hovered?.kind === 'edit' ? hovered : undefined
     const compound = Boolean(hoveredEdit?.steps && hoveredEdit.steps.length >= 3)
     const other = hoveredEdit && !compound && shownText(hoveredEdit).trim() ? hoveredEdit.restored ? hoveredEdit.after : hoveredEdit.before : ''
-    const singleSource = hoveredEdit && !compound && new Set(diff.flatMap(sourceTitles)).size > 1
-      ? sourceTitles(hoveredEdit)[0] : undefined
+    const singleSource = hoveredEdit && !compound ? sourceTitles(hoveredEdit)[0] : undefined
     const advisories = hoveredEdit ? activeAdvisories(hoveredEdit) : []
     const showBubble = Boolean(hoveredEdit && (compound || singleSource || other.trim() || advisories.length))
     const trailingBreak = (tail || diff.map(displayed).join('') || head).endsWith('\n')
@@ -331,9 +337,10 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
     </div>
   }
 
-  function RefinementControls({ action, apply, toggle, review, editor, chips, messages: m, disabled }: {
+  function RefinementControls({ action, apply, applyGlossary, toggle, review, editor, chips, messages: m, disabled }: {
     action: DictationAction
     apply: () => void
+    applyGlossary?: () => void
     toggle: (index?: number) => void
     review: (open: boolean) => void
     /** The text field the review covers. */
@@ -343,15 +350,17 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
     messages: Readonly<RefinementMessages>
     disabled?: boolean
   }) {
-    const { kind, model, diff, review: open, termsEnabled, termCount, exampleCount, countsPerSegment, notice } = action
+    const { kind, model, diff, review: open, termsEnabled, termCount, exampleCount, countsPerSegment, notice, glossary } = action
     const busy = kind === 'busy'
     const settled = kind === 'unchanged' || kind === 'stale'
+    const glossaryOnly = kind === 'glossary'
+    const glossaryLabel = glossary ? `${glossary.label || m.glossary} · ${glossary.count}` : m.glossary
     const message = kind === 'timeout' ? m.refineTimeout : kind === 'failed' ? m.refineFailed
       : kind === 'stale' ? m.stale : kind === 'unchanged' ? m.unchanged : ''
     const title = diff ? m.compare : busy ? `${m.busy} · ${m.keep}` : settled ? message
-      : kind === 'selection' ? m.refineSelection : [message, m.refine].filter(Boolean).join(' · ')
+      : glossaryOnly ? glossaryLabel : kind === 'selection' ? m.refineSelection : [message, m.refine].filter(Boolean).join(' · ')
     const warnings = kind === 'undo' && !open ? warningSummary(action) : []
-    const heading = [
+    const heading = glossaryOnly ? glossaryLabel : [
       open ? m.done : title, !open && model,
       countsPerSegment && (termCount || exampleCount) && m.maxPerSegment,
       termCount && `${m.termsIncluded} ${termCount}`, exampleCount && `${m.examplesIncluded} ${exampleCount}`,
@@ -364,6 +373,14 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
     const field = open && diff && editor()
     const [aim, setAim] = React.useState<Aim>()
     return <>
+      {!glossaryOnly && !open && !busy && glossary && (
+        <Tooltip label={glossaryLabel} portal side="top" align="end">
+          <Button type="button" size="sm" style={compact} data-voice-action="glossary" aria-label={glossaryLabel}
+            disabled={disabled} onMouseDown={preserveSelection} onClick={() => (applyGlossary ?? apply)()}>
+            <GlossaryIcon />
+          </Button>
+        </Tooltip>
+      )}
       {open && <Tooltip label={m[history]} portal side="top" align="end">
         <Button type="button" size="sm" style={compact} data-voice-action={history} aria-label={m[history]}
           disabled={disabled} onMouseDown={preserveSelection} onClick={() => toggle()}>
@@ -371,12 +388,13 @@ export function createRefinementControls(React: RefinementReact, ui: RefinementP
         </Button>
       </Tooltip>}
       <Tooltip label={hint} portal side="top" align="end" maxWidth={360} openOnClick={settled}>
-        <Button type="button" size="sm" style={busy ? flexNone : open && aim ? aimedButton[aim] : compact} data-voice-action={open ? 'done' : diff ? 'compare' : kind}
+        <Button type="button" size="sm" style={busy ? flexNone : open && aim ? aimedButton[aim] : compact}
+          data-voice-action={open ? 'done' : diff ? 'compare' : kind}
           aria-label={label} aria-busy={busy} disabled={disabled && !busy && !diff && !settled} onMouseDown={preserveSelection}
-          onClick={() => { if (diff) review(!open); else if (!settled) apply() }}>
+          onClick={() => { if (diff) review(!open); else if (glossaryOnly) (applyGlossary ?? apply)(); else if (!settled) apply() }}>
           {busy ? <StateDot state="ongoing" /> : <span style={{ position: 'relative', display: 'flex' }}>
             {open || kind === 'unchanged' ? <Check size={18} /> : diff ? <Compare />
-              : message && !settled ? <Retry size={18} /> : <Refine size={18} />}
+              : glossaryOnly ? <GlossaryIcon /> : message && !settled ? <Retry size={18} /> : <Refine size={18} />}
             {(notice || warnings.length > 0 || kind === 'stale') && <span data-voice-warning="" style={dot} />}
           </span>}
           {busy && m.keep}

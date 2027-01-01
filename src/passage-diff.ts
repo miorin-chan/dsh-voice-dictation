@@ -37,10 +37,24 @@ export type PassageSegment =
       readonly activeStep?: number
       /** Optional span-level advisories attached to this edit. */
       readonly advisories?: readonly PassageEditAdvisory[]
+      /** False only for initially unselected suggestions that were never adopted. */
+      readonly everActive?: boolean
     }
 
 export type PassageDiff = readonly PassageSegment[]
 type PassageEdit = Extract<PassageSegment, { kind: 'edit' }>
+
+export interface AnchoredDiff {
+  readonly start: number
+  readonly end: number
+  readonly diff: PassageDiff
+}
+
+export interface AppliedDiff {
+  readonly origStart: number
+  readonly origEnd: number
+  readonly diff: PassageDiff
+}
 
 export function activeAdvisories(edit: PassageEdit): readonly PassageEditAdvisory[] {
   if (edit.restored || !edit.advisories) return []
@@ -97,6 +111,11 @@ export function isVisibleEdit(segment: PassageSegment): segment is PassageEdit {
   )
 }
 
+/** Whether at least one edit is currently active or was previously adopted during this interaction. */
+export function hasReviewableEdit(diff: PassageDiff): boolean {
+  return diff.some(seg => seg.kind === 'edit' && (!seg.restored || seg.everActive !== false))
+}
+
 /** Whether every edit a reader can see has returned to the original wording. */
 export function isRestored(diff: PassageDiff): boolean {
   const visible = diff.filter(isVisibleEdit)
@@ -104,17 +123,31 @@ export function isRestored(diff: PassageDiff): boolean {
 }
 
 export function restoreAll(diff: PassageDiff, restored: boolean): PassageDiff {
-  return diff.map(item => item.kind !== 'edit' ? item : {
-    ...item,
-    restored,
-    ...(item.steps ? { activeStep: restored ? 0 : item.steps.length - 1 } : {}),
+  return diff.map(item => {
+    if (item.kind !== 'edit') return item
+    const { everActive, ...rest } = item
+    return {
+      ...rest,
+      restored,
+      ...(restored && everActive !== undefined ? { everActive } : {}),
+      ...(item.steps ? { activeStep: restored ? 0 : item.steps.length - 1 } : {}),
+    }
   })
 }
 
 export function setEditStep(diff: PassageDiff, index: number, step: number): PassageDiff | undefined {
   const item = diff[index]
   if (item?.kind !== 'edit' || !item.steps || !Number.isInteger(step) || step < 0 || step >= item.steps.length) return
-  return diff.map((seg, i) => i === index && seg.kind === 'edit' ? { ...seg, activeStep: step, restored: step === 0 } : seg)
+  return diff.map((seg, i) => {
+    if (i !== index || seg.kind !== 'edit') return seg
+    const { everActive, ...rest } = seg
+    return {
+      ...rest,
+      activeStep: step,
+      restored: step === 0,
+      ...(step === 0 && everActive !== undefined ? { everActive } : {}),
+    }
+  })
 }
 
 export function toggleEdit(diff: PassageDiff, index: number): PassageDiff | undefined {
@@ -125,7 +158,118 @@ export function toggleEdit(diff: PassageDiff, index: number): PassageDiff | unde
     const next = current === 0 ? item.steps.length - 1 : current - 1
     return setEditStep(diff, index, next)
   }
-  return diff.map((seg, i) => i === index && seg.kind === 'edit' ? { ...seg, restored: !seg.restored } : seg)
+  return diff.map((seg, i) => {
+    if (i !== index || seg.kind !== 'edit') return seg
+    const { everActive, ...rest } = seg
+    const restored = !seg.restored
+    return { ...rest, restored, ...(restored && everActive !== undefined ? { everActive } : {}) }
+  })
+}
+
+function origSegText(segment: PassageSegment): string {
+  if (segment.kind === 'same') return segment.text
+  return segment.steps ? (segment.steps[0]?.text ?? segment.before) : segment.before
+}
+
+function liftDiff(diff: PassageDiff, head: string, tail: string): PassageDiff {
+  const result: PassageSegment[] = []
+  if (head) mergeSame(result, same(head))
+  for (const segment of diff) mergeSame(result, segment)
+  if (tail) mergeSame(result, same(tail))
+  return result
+}
+
+function spliceOldEdits(
+  text: string,
+  spanStart: number,
+  spanEnd: number,
+  oldEdits: readonly { readonly start: number; readonly end: number; readonly seg: PassageEdit }[],
+  touchesPrev: boolean,
+  touchesNext: boolean,
+  out: PassageSegment[],
+) {
+  const kept = oldEdits.filter(edit => edit.start === edit.end
+    ? (edit.start > spanStart && edit.start < spanEnd)
+      || (edit.start === spanStart && !touchesPrev)
+      || (edit.start === spanEnd && !touchesNext)
+    : edit.start >= spanStart && edit.end <= spanEnd)
+  let pos = spanStart
+  for (const edit of kept) {
+    if (edit.start < pos) continue
+    if (edit.start > pos) mergeSame(out, same(text.slice(pos - spanStart, edit.start - spanStart)))
+    mergeSame(out, edit.seg)
+    pos = edit.end
+  }
+  if (pos < spanEnd) mergeSame(out, same(text.slice(pos - spanStart)))
+}
+
+/**
+ * Merge a newly applied diff into an existing anchored diff over their convex hull in `beforeDraft`.
+ * In `overlay` mode, existing edits strictly inside untouched `same` spans of `applied.diff` survive.
+ * In `replace` mode (such as inserting a fresh dictation transcript), edits strictly before or after
+ * `[origStart, origEnd)` survive while the middle range is replaced by `applied.diff`.
+ */
+export function mergePassageDiffs(
+  beforeDraft: string,
+  old: AnchoredDiff,
+  applied: AppliedDiff,
+  mode: 'overlay' | 'replace' = 'overlay',
+): AnchoredDiff | undefined {
+  const oldText = passageText(old.diff)
+  if (old.start < 0 || old.end < old.start || old.end > beforeDraft.length || beforeDraft.slice(old.start, old.end) !== oldText) {
+    return
+  }
+  if (applied.origStart < 0 || applied.origEnd < applied.origStart || applied.origEnd > beforeDraft.length) {
+    return
+  }
+  const newText = passageText(applied.diff)
+  const hullStart = Math.min(old.start, applied.origStart)
+  const hullEnd = Math.max(old.end, applied.origEnd)
+  const hullText = beforeDraft.slice(hullStart, hullEnd)
+  const liftedOld = liftDiff(old.diff, beforeDraft.slice(hullStart, old.start), beforeDraft.slice(old.end, hullEnd))
+  const oldEdits: { start: number; end: number; seg: PassageEdit }[] = []
+  let oldCursor = 0
+  for (const seg of liftedOld) {
+    const shown = shownText(seg)
+    if (seg.kind === 'edit') oldEdits.push({ start: oldCursor, end: oldCursor + shown.length, seg })
+    oldCursor += shown.length
+  }
+  const out: PassageSegment[] = []
+  const liftedNew = liftDiff(applied.diff, beforeDraft.slice(hullStart, applied.origStart), beforeDraft.slice(applied.origEnd, hullEnd))
+  const canOverlay = mode === 'overlay' && liftedNew.map(origSegText).join('') === hullText
+  if (canOverlay) {
+    let origCursor = 0
+    for (let i = 0; i < liftedNew.length; i++) {
+      const seg = liftedNew[i]
+      if (seg.kind === 'edit') {
+        mergeSame(out, seg)
+        origCursor += origSegText(seg).length
+      } else {
+        const spanEnd = origCursor + seg.text.length
+        spliceOldEdits(
+          seg.text,
+          origCursor,
+          spanEnd,
+          oldEdits,
+          i > 0 && liftedNew[i - 1].kind === 'edit',
+          i + 1 < liftedNew.length && liftedNew[i + 1].kind === 'edit',
+          out,
+        )
+        origCursor = spanEnd
+      }
+    }
+  } else {
+    const relStart = applied.origStart - hullStart
+    const relEnd = applied.origEnd - hullStart
+    if (relStart > 0) spliceOldEdits(hullText.slice(0, relStart), 0, relStart, oldEdits, false, true, out)
+    for (const seg of applied.diff) mergeSame(out, seg)
+    if (relEnd < hullText.length) spliceOldEdits(hullText.slice(relEnd), relEnd, hullText.length, oldEdits, true, false, out)
+  }
+  return {
+    start: hullStart,
+    end: hullEnd + (newText.length - (applied.origEnd - applied.origStart)),
+    diff: out,
+  }
 }
 
 /**

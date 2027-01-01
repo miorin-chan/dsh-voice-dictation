@@ -207,8 +207,8 @@ export function createVoiceControls(React: VoiceReact, ui: VoicePrimitives, crea
     const { state, messages: m, disabled } = voice
     if (state.phase !== 'idle' || (!state.action && !voice.available)) return null
     return <>
-      {state.action && <RefinementControls action={state.action} apply={voice.apply} toggle={voice.toggleEdit}
-        review={voice.review} editor={() => voice.editorRef.current} disabled={disabled} messages={m} />}
+      {state.action && <RefinementControls action={state.action} apply={voice.apply} applyGlossary={voice.applyGlossary}
+        toggle={voice.toggleEdit} review={voice.review} editor={() => voice.editorRef.current} disabled={disabled} messages={m} />}
       {voice.available && <Tooltip label={m.start} side="top" portal>
         <Button ref={voice.triggerRef} type="button" size="sm" style={compact} data-voice-action="start" aria-label={m.start}
           disabled={disabled} onMouseDown={preserveSelection} onClick={voice.start}><Mic size={18} /></Button>

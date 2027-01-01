@@ -1,6 +1,7 @@
 const en = {
   refine: 'Refine this dictation',
   refineSelection: 'Refine selected text',
+  glossary: 'Review terms',
   busy: 'Refining',
   keep: 'Keep original',
   undo: 'Restore all original wording',
@@ -28,6 +29,7 @@ const messages: Record<string, RefinementMessages> = {
   zh: {
     refine: '润色本次听写',
     refineSelection: '润色选中文字',
+    glossary: '术语校对',
     busy: '正在润色',
     keep: '保留原文',
     undo: '全部换回原文',
@@ -50,6 +52,7 @@ const messages: Record<string, RefinementMessages> = {
   ja: {
     refine: '今回の音声入力を推敲',
     refineSelection: '選択した文を推敲',
+    glossary: '用語の確認',
     busy: '推敲中',
     keep: '原文を保持',
     undo: 'すべて原文に戻す',
@@ -72,6 +75,7 @@ const messages: Record<string, RefinementMessages> = {
   de: {
     refine: 'Diktat überarbeiten',
     refineSelection: 'Auswahl überarbeiten',
+    glossary: 'Begriffe prüfen',
     busy: 'Überarbeitung läuft',
     keep: 'Original behalten',
     undo: 'Alles auf das Original zurücksetzen',
@@ -94,6 +98,7 @@ const messages: Record<string, RefinementMessages> = {
   es: {
     refine: 'Revisar dictado',
     refineSelection: 'Revisar selección',
+    glossary: 'Revisar términos',
     busy: 'Revisando',
     keep: 'Conservar original',
     undo: 'Restaurar todo el original',
@@ -116,6 +121,7 @@ const messages: Record<string, RefinementMessages> = {
   fr: {
     refine: 'Réviser la dictée',
     refineSelection: 'Réviser la sélection',
+    glossary: 'Vérifier les termes',
     busy: 'Révision en cours',
     keep: 'Garder l’original',
     undo: 'Rétablir tout l’original',
@@ -138,6 +144,7 @@ const messages: Record<string, RefinementMessages> = {
   pt: {
     refine: 'Revisar ditado',
     refineSelection: 'Revisar seleção',
+    glossary: 'Rever termos',
     busy: 'Revisando',
     keep: 'Manter original',
     undo: 'Restaurar todo o original',
@@ -160,6 +167,7 @@ const messages: Record<string, RefinementMessages> = {
   ru: {
     refine: 'Улучшить диктовку',
     refineSelection: 'Улучшить выделенное',
+    glossary: 'Проверить термины',
     busy: 'Обработка',
     keep: 'Оставить оригинал',
     undo: 'Вернуть весь оригинал',

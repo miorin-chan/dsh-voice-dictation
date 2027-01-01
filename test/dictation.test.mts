@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  createPassageRefinement, createVoiceDictation, insertTranscript, passageText, preparePassage, RecordingError, VoiceRuntime,
+  createPassageRefinement, createVoiceDictation, insertTranscript, passageText, planPlainEdits, preparePassage,
+  projectComposerDraft, RecordingError, VoiceRuntime,
   type DictationAction, type DictationEditor, type RefinementOutcome, type RefinementTrace, type SpeechRemote, type SpeechRequest,
   type SpeechTranscript, type VoiceDictation, type VoiceRefinement,
 } from '../dist/index.js'
@@ -1447,4 +1448,124 @@ test('stage 1 post-processing runs in raw, manual, and auto modes, restores peri
     await voice.start(); await voice.stop()
     assert.equal(editor.getDraft(), '第一句。第二句。')
   }
+})
+
+test('proactive glossary opens preselect:false without writing, remembers skipped terms, and accumulates with polish', async () => {
+  let draft = '检查 github 和米奥林。'
+  let revision = 1
+  let writes = 0
+  let latest: DictationAction | undefined
+  const current = () => latest
+  const replaceEditsCalls: { start: number; end: number; text: string }[][] = []
+  const controller = createPassageRefinement(() => ({
+    readDraft: () => ({ text: draft, revision }),
+    replace(text, range) {
+      writes++
+      draft = draft.slice(0, range.start) + text + draft.slice(range.end)
+      return { kind: 'applied', anchor: { draft, fragment: text, start: range.start, end: range.start + text.length, revision: ++revision } }
+    },
+    replaceEdits(edits) {
+      writes++
+      replaceEditsCalls.push([...edits])
+      for (let i = edits.length - 1; i >= 0; i--) {
+        draft = draft.slice(0, edits[i].start) + edits[i].text + draft.slice(edits[i].end)
+      }
+      const start = edits[0].start
+      const end = edits.at(-1)!.end + edits.reduce((sum, e) => sum + e.text.length - (e.end - e.start), 0)
+      return { kind: 'applied', anchor: { draft, fragment: draft.slice(start, end), start, end, revision: ++revision } }
+    },
+  }), action => { latest = action })
+
+  // Alias-only draft: opening review causes zero writes and closing leaves toolbar quiet.
+  draft = '介绍米奥林'
+  controller.proactive({
+    version: 'v1', label: '术语校对',
+    patches: [{ start: 2, end: 5, to: 'Miorin', preselect: false, source: 'global' }],
+    sourceTitle: s => `术语 · ${s}`,
+  })
+  assert.deepEqual(current()?.glossary, { label: '术语校对', count: 1 })
+  await controller.applyGlossary()
+  assert.equal(writes, 0)
+  assert.equal(draft, '介绍米奥林')
+  assert.equal(current()?.kind, 'redo')
+  assert.ok(current()?.review)
+  controller.review(false)
+  assert.equal(current(), undefined, 'unadopted alias stays skipped without nagging')
+
+  // Adding a preselect:true match elsewhere re-offers only the new match; applying accumulates both.
+  draft = '检查 github，介绍米奥林'
+  revision++
+  controller.sync()
+  controller.proactive({
+    version: 'v1', label: '术语校对',
+    patches: [
+      { start: 3, end: 9, to: 'GitHub', preselect: true, source: 'base' },
+      { start: 12, end: 15, to: 'Miorin', preselect: false, source: 'global' },
+    ],
+    sourceTitle: s => `术语 · ${s}`,
+  })
+  assert.equal(current()?.kind, 'glossary')
+  assert.equal(current()?.glossary?.count, 1)
+  await controller.applyGlossary()
+  assert.equal(writes, 1)
+  assert.equal(draft, '检查 GitHub，介绍米奥林')
+  assert.deepEqual(replaceEditsCalls[0], [{ start: 3, end: 9, text: 'GitHub' }])
+  assert.equal(current()?.diff?.filter(s => s.kind === 'edit').length, 2)
+  assert.deepEqual(
+    current()?.diff?.filter(s => s.kind === 'edit').map(s => s.steps?.[1]?.title),
+    ['术语 · base', '术语 · global'],
+  )
+
+  // Outer paste longer than 32 chars strictly after the anchor keeps the ledger alive.
+  controller.review(false)
+  draft = `${draft} ${'长'.repeat(40)}`
+  revision++
+  controller.sync()
+  assert.equal(current()?.kind, 'undo')
+
+  // Selection polish inside the same interaction preserves the earlier GitHub edit.
+  controller.select({ start: 0, end: 9 }, () => ({
+    plan: { model: 'Polish', refine: async () => ({ status: 'polished', text: '查看 GitHub' }) },
+  }))
+  assert.equal(current()?.kind, 'selection')
+  await controller.apply()
+  assert.equal(draft, `查看 GitHub，介绍米奥林 ${'长'.repeat(40)}`)
+  assert.equal(current()?.diff?.filter(s => s.kind === 'edit').some(s => s.before === 'github' && s.after === 'GitHub'), true)
+  assert.equal(current()?.diff?.filter(s => s.kind === 'edit').some(s => s.before === '检查' && s.after === '查看'), true)
+})
+
+test('projectComposerDraft keeps real text-ref characters as protected ranges and aligns chip/quote labels', () => {
+  const mkNode = (tag: string, attrs: Record<string, string>, children: unknown[] = [], text = '') => ({
+    nodeType: 1, tagName: tag, previousSibling: null as unknown, nextSibling: null as unknown,
+    childNodes: children, textContent: text,
+    matches: (sel: string) => sel.split(',').some(part => {
+      const m = part.trim().match(/^\[([^=\]]+)(?:=([^\]]+))?\]$/)
+      return m ? (m[2] !== undefined ? attrs[m[1]] === m[2] : Object.hasOwn(attrs, m[1])) : false
+    }),
+  })
+  const mkText = (value: string) => ({ nodeType: 3, nodeValue: value, previousSibling: null as unknown, nextSibling: null as unknown })
+  const chip = mkNode('SPAN', { 'data-composer-chip': '' }, [], '@file')
+  const quote = mkNode('SPAN', { 'data-composer-quote': '' }, [], 'quoted summary')
+  const ref = mkNode('SPAN', { 'data-composer-text-ref': '' }, [], 'docs/a.ts')
+  const p = mkNode('P', {}, [mkText('看 '), chip, mkText(' '), quote, mkText(' '), ref])
+  const editor = {
+    isContentEditable: true,
+    hasAttribute: () => false,
+    childNodes: [p],
+  } as unknown as HTMLElement
+  const projected = projectComposerDraft(editor, {
+    draft: '看 @file > quoted text docs/a.ts',
+    draftRev: 4,
+    phase: 'plain',
+    occurrences: [{ offset: 2, length: 5, clipboardText: '@file', label: 'file.ts' }],
+  })
+  assert.deepEqual(projected, {
+    text: '看 \ufffc \ufffc docs/a.ts',
+    revision: 4,
+    chips: ['file.ts', 'quoted summary'],
+    protectedRanges: [{ start: 6, end: 15 }],
+  })
+  const before = [{ kind: 'same' as const, text: '看 \ufffc ' }, { kind: 'edit' as const, before: 'github', after: 'GitHub', restored: true }]
+  const after = [{ kind: 'same' as const, text: '看 \ufffc ' }, { kind: 'edit' as const, before: 'github', after: 'GitHub', restored: false }]
+  assert.deepEqual(planPlainEdits(before, after, 0, '看 \ufffc github'), [{ start: 4, end: 10, text: 'GitHub' }])
 })

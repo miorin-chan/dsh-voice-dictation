@@ -20,11 +20,13 @@ export interface DictationEditor {
   getRange(): DraftRange
   insertText(text: string, range: DraftRange): InsertResult | { kind: 'blocked' }
   disabled?: boolean
+  composing?: boolean
   sessionId?: string | undefined
-  workspaceId?: string | undefined
+  workspaceId?: string | null | undefined
   refinement?: VoiceRefinement
   postProcess?: VoicePostProcessOptions
   singleLine?: boolean
+  onGlossaryError?: (message: string) => void
 }
 
 export type VoiceFailure = Exclude<RecordingFailure, 'cancelled'> | 'disconnected' | 'notReady' | 'tooLarge' | 'failed'
@@ -78,6 +80,12 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
   let reviewPrepared: PreparedPassage | undefined
   let noticeDraft: string | undefined
   let lastDictation: LastDictation | undefined
+  let glossaryTimer: ReturnType<typeof setTimeout> | undefined
+  let glossaryActive = false
+  let glossaryUnsubscribe: (() => void) | undefined
+  let lastGlossaryDraft: string | undefined
+  let lastGlossaryService: typeof runtime.glossary | undefined
+  let lastGlossaryScope: string | undefined
 
   const surface = (): RefinementSurface => ({
     readDraft: () => ({ text: editor().getDraft() }),
@@ -131,6 +139,8 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
   }
 
   function release(abortPlan = true) {
+    clearTimeout(glossaryTimer)
+    glossaryTimer = undefined
     const run = current
     if (!run) return
     current = undefined
@@ -153,6 +163,9 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
   }
 
   function reset() {
+    clearTimeout(glossaryTimer)
+    glossaryTimer = undefined
+    glossaryActive = false
     destination = undefined
     noticeDraft = undefined
     lastDictation = undefined
@@ -160,6 +173,54 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
     release()
     history.clear()
     if (state.phase !== 'idle' || state.action) publish({ phase: 'idle' })
+  }
+
+  function refreshGlossary(immediate = false) {
+    clearTimeout(glossaryTimer)
+    glossaryTimer = undefined
+    const target = editor()
+    const service = runtime.glossary
+    if (!service || state.phase !== 'idle' || current || target.disabled || target.composing) {
+      glossaryActive = false
+      history.proactive(undefined)
+      return
+    }
+    const text = target.getDraft()
+    const scopeKey = `${target.sessionId ?? ''}\0${target.workspaceId === undefined ? '' : target.workspaceId === null ? '<null>' : target.workspaceId}`
+    if (!text) {
+      glossaryActive = false
+      lastGlossaryDraft = text
+      lastGlossaryService = service
+      lastGlossaryScope = scopeKey
+      history.proactive(undefined)
+      return
+    }
+    const runScan = () => {
+      glossaryTimer = undefined
+      const currentTarget = editor()
+      const currentService = runtime.glossary
+      if (!currentService || state.phase !== 'idle' || current || currentTarget.disabled || currentTarget.composing) {
+        glossaryActive = false
+        history.proactive(undefined)
+        return
+      }
+      const match = currentService.match({
+        sessionId: currentTarget.sessionId,
+        workspaceId: currentTarget.workspaceId,
+        text: currentTarget.getDraft(),
+      })
+      glossaryActive = Boolean(match && match.patches.length > 0)
+      history.proactive(match, currentTarget.onGlossaryError)
+    }
+    const changedServiceOrScope = lastGlossaryService !== service || lastGlossaryScope !== scopeKey
+    lastGlossaryService = service
+    lastGlossaryScope = scopeKey
+    lastGlossaryDraft = text
+    if (immediate || changedServiceOrScope || (glossaryActive && text.length <= 4096)) {
+      runScan()
+      return
+    }
+    glossaryTimer = setTimeout(runScan, 160)
   }
 
   function cancel() {
@@ -193,15 +254,16 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
     else notice(reason)
   }
 
-  function beginPlan(readPlan: VoiceRefinementPlan, sessionId: string | undefined, workspaceId: string | undefined): PendingPlan {
+  function beginPlan(readPlan: VoiceRefinementPlan, sessionId: string | undefined, workspaceId: string | null | undefined): PendingPlan {
     const controller = new AbortController()
+    const ws = workspaceId ?? undefined
     const scope: PlanScope = {
       signal: controller.signal,
       abort: () => controller.abort(),
       current: () => runtime.refinementPlan === readPlan && editor().sessionId === sessionId && editor().workspaceId === workspaceId,
     }
     let raw: unknown
-    try { raw = readPlan(sessionId ?? '', controller.signal, workspaceId) }
+    try { raw = readPlan(sessionId ?? '', controller.signal, ws) }
     catch { raw = undefined }
     if (!raw || typeof (raw as PromiseLike<VoiceRefinement | undefined>).then !== 'function') {
       const value = raw as VoiceRefinement | undefined
@@ -469,7 +531,20 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
     getSnapshot: () => state,
     subscribe(listener: () => void) {
       listeners.add(listener)
-      return () => { listeners.delete(listener) }
+      if (!glossaryUnsubscribe) {
+        glossaryUnsubscribe = runtime.subscribe(() => {
+          if (state.phase === 'idle' && !current) refreshGlossary(true)
+        })
+      }
+      return () => {
+        listeners.delete(listener)
+        if (!listeners.size) {
+          glossaryUnsubscribe?.()
+          glossaryUnsubscribe = undefined
+          clearTimeout(glossaryTimer)
+          glossaryTimer = undefined
+        }
+      }
     },
     start, stop, retry, cancel, keepOriginal,
     insertPending() {
@@ -481,10 +556,19 @@ export function createVoiceDictation(runtime: VoiceRuntime, editor: () => Dictat
       if (lastDictation && editor().getDraft() !== lastDictation.draft) lastDictation = undefined
       if (state.phase === 'refining') current?.checkPlan?.()
       else if (state.phase === 'notice' && !current && noticeDraft !== undefined && editor().getDraft() !== noticeDraft) cancel()
-      else if (state.phase === 'idle') history.sync()
+      else if (state.phase === 'idle') {
+        history.sync()
+        const target = editor()
+        const scopeKey = `${target.sessionId ?? ''}\0${target.workspaceId === undefined ? '' : target.workspaceId === null ? '<null>' : target.workspaceId}`
+        if (runtime.glossary !== lastGlossaryService || scopeKey !== lastGlossaryScope
+          || target.getDraft() !== lastGlossaryDraft || target.disabled || target.composing) {
+          refreshGlossary(false)
+        }
+      }
     },
     select,
     apply: history.apply,
+    applyGlossary: history.applyGlossary,
     toggleEdit: history.toggle,
     review: history.review,
     clearAction: history.clear,

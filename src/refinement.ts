@@ -1,13 +1,15 @@
 import { locateExact } from '@miorin/draft-match'
 import { applyPatches, buildReviewState, type PipelineTrace } from '@miorin/text-morphisms/core'
 import {
-  concatDiff, diffPassage, isRestored, passageText, rebaseDiff, restoreAll, setEditStep, toggleEdit,
-  type PassageDiff, type PassageEditAdvisory, type PassageSegment,
+  concatDiff, diffPassage, hasReviewableEdit, isRestored, mergePassageDiffs, passageText, rebaseDiff, restoreAll,
+  setEditStep, shownText, toggleEdit,
+  type AnchoredDiff, type AppliedDiff, type PassageDiff, type PassageEditAdvisory, type PassageSegment,
 } from './passage-diff.js'
+import type { GlossaryDraftMatch } from './runtime.js'
 
 export {
-  isVisibleEdit, passageText, setEditStep,
-  type PassageDiff, type PassageEditAdvisory, type PassageEditStep, type PassageSegment,
+  hasReviewableEdit, isVisibleEdit, mergePassageDiffs, passageText, setEditStep,
+  type AnchoredDiff, type AppliedDiff, type PassageDiff, type PassageEditAdvisory, type PassageEditStep, type PassageSegment,
 } from './passage-diff.js'
 
 export interface DictationDifference { readonly before: string; readonly after: string }
@@ -67,10 +69,11 @@ export interface VoiceRefinement {
 }
 
 /**
- * `refine` covers the last dictation, `selection` the text selected in the editor.
+ * `refine` covers the last dictation, `selection` the text selected in the editor,
+ * `glossary` proactive local term/acronym suggestions.
  * `undo` and `redo` say whether the draft holds any refined wording.
  */
-export type RefinementActionKind = 'refine' | 'selection' | 'busy' | 'undo' | 'redo' | 'timeout' | 'failed' | 'unchanged' | 'stale'
+export type RefinementActionKind = 'refine' | 'selection' | 'glossary' | 'busy' | 'undo' | 'redo' | 'timeout' | 'failed' | 'unchanged' | 'stale'
 
 export interface DictationAction extends RefinementDetails {
   readonly kind: RefinementActionKind
@@ -83,7 +86,36 @@ export interface DictationAction extends RefinementDetails {
   readonly diff?: PassageDiff
   /** Present while the user goes through the edits. It holds the draft around the passage. */
   readonly review?: { readonly head: string; readonly tail: string }
+  /** Proactive local glossary suggestions waiting to be folded into the draft. */
+  readonly glossary?: { readonly label: string; readonly count: number }
   readonly termsEnabled?: boolean
+}
+
+export interface PlainEdit {
+  readonly start: number
+  readonly end: number
+  readonly text: string
+}
+
+export interface ComposerOccurrence {
+  readonly offset: number
+  readonly length: number
+  readonly clipboardText: string
+  readonly label?: string
+}
+
+export interface ComposerInputState {
+  readonly draft: string
+  readonly draftRev: number
+  readonly phase: string
+  readonly occurrences: readonly ComposerOccurrence[]
+}
+
+export interface ProjectedComposerDraft {
+  readonly text: string
+  readonly revision: number
+  readonly chips: readonly string[]
+  readonly protectedRanges: readonly TextRange[]
 }
 
 export interface PassageAnchor {
@@ -116,6 +148,8 @@ export type ReplaceOutcome =
 export interface RefinementSurface {
   readDraft(): DraftSnapshot | undefined
   replace(text: string, range: LocatedRange): ReplaceOutcome
+  /** Optional minimal plain-text replacement that preserves inline chips and line breaks. */
+  replaceEdits?(edits: readonly PlainEdit[], revision?: number): ReplaceOutcome
   isLocked?(): boolean
   /** Return false when a matched range is unsafe to edit in this editor (e.g. after a block quote). */
   acceptRange?(draft: DraftSnapshot, range: LocatedRange): boolean
@@ -153,6 +187,15 @@ interface MergedPassage {
   readonly diff?: PassageDiff
 }
 
+interface PriorLedger {
+  readonly draft: string
+  readonly anchor: PassageAnchor
+  readonly diff: PassageDiff
+  readonly origStart: number
+  readonly origEnd: number
+  readonly mode: 'overlay' | 'replace'
+}
+
 interface PassageEntry {
   plan: VoiceRefinement
   original: string
@@ -162,6 +205,7 @@ interface PassageEntry {
   selected?: boolean
   reviewing: boolean
   anchor?: PassageAnchor
+  prior?: PriorLedger
   pendingAnchor?: PendingAnchor & {
     readonly expected?: PassageAnchor
     readonly continuation?: MergedPassage & { readonly expected: PassageAnchor }
@@ -209,29 +253,175 @@ function diffFromOutcome(
 ): PassageDiff {
   const state = reviewFromTrace(outcome.trace, original, outcome.text)
   if (!state) return diffPassage(original, outcome.text, restored, plan.model)
-  const segments: PassageSegment[] = []
-  let cursor = 0
+  const items: { start: number; end: number; seg: PassageSegment }[] = []
   for (const edit of state.edits) {
-    if (cursor < edit.start) segments.push({ kind: 'same', text: outcome.text.slice(cursor, edit.start) })
-    const steps = edit.steps.map(({ nodeId, morphismId, text }) => ({
-      nodeId, morphismId, text,
-      ...(morphismId && { title: plan.stepTitle?.(morphismId)?.trim() || morphismId }),
-    }))
+    const steps = edit.steps.map(({ nodeId, morphismId, text }) => {
+      const patchSource = nodeId ? edit.provenance.find(p => p.nodeId === nodeId)?.meta?.source : undefined
+      const title = (patchSource && plan.stepTitle?.(patchSource)?.trim())
+        || (morphismId && plan.stepTitle?.(morphismId)?.trim())
+        || patchSource
+        || morphismId
+      return {
+        nodeId, morphismId, text,
+        ...(title ? { title } : {}),
+      }
+    })
     const advisories = edit.advisories.map(item => {
       if (steps.length <= 2) return item
       const source = edit.provenance.find(p => p.meta?.advisories?.includes(item))
       const stepIndex = steps.findIndex(step => step.nodeId === source?.nodeId)
       return stepIndex > 0 ? { ...item, stepIndex } : item
     })
-    segments.push({
-      kind: 'edit', before: edit.originalText, after: edit.finalText, restored, steps,
-      activeStep: restored ? 0 : steps.length - 1,
-      ...(advisories.length ? { advisories } : {}),
+    items.push({
+      start: edit.start,
+      end: edit.end,
+      seg: {
+        kind: 'edit', before: edit.originalText, after: edit.finalText, restored, steps,
+        activeStep: restored ? 0 : steps.length - 1,
+        ...(advisories.length ? { advisories } : {}),
+      },
     })
-    cursor = edit.end
+  }
+  for (const suggestion of state.suggestions) {
+    if (suggestion.superseded) continue
+    const sourceKey = suggestion.meta?.source || suggestion.morphismId
+    const title = (sourceKey && plan.stepTitle?.(sourceKey)?.trim())
+      || (suggestion.morphismId && plan.stepTitle?.(suggestion.morphismId)?.trim())
+      || sourceKey
+    items.push({
+      start: suggestion.start,
+      end: suggestion.end,
+      seg: {
+        kind: 'edit', before: suggestion.from, after: suggestion.to, restored: true, everActive: false,
+        steps: [
+          { nodeId: null, morphismId: null, text: suggestion.from },
+          { nodeId: suggestion.nodeId, morphismId: suggestion.morphismId, ...(title ? { title } : {}), text: suggestion.to },
+        ],
+        activeStep: 0,
+        ...(suggestion.advisories.length ? { advisories: suggestion.advisories } : {}),
+      },
+    })
+  }
+  items.sort((a, b) => a.start - b.start || a.end - b.end)
+  const segments: PassageSegment[] = []
+  let cursor = 0
+  for (const item of items) {
+    if (item.start < cursor) continue
+    if (cursor < item.start) segments.push({ kind: 'same', text: outcome.text.slice(cursor, item.start) })
+    segments.push(item.seg)
+    cursor = item.end
   }
   if (cursor < outcome.text.length) segments.push({ kind: 'same', text: outcome.text.slice(cursor) })
   return segments
+}
+
+const COMPOSER_ATOM = '\ufffc'
+
+function matchesClipboardParts(parts: string[], draft: string) {
+  if (parts.length === 1) return parts[0] === draft
+  if (!draft.startsWith(parts[0])) return false
+  let cursor = parts[0].length
+  for (let i = 1; i < parts.length; i++) {
+    if (!draft.startsWith('> ', cursor)) return false
+    const next = i === parts.length - 1 ? draft.length - parts[i].length : draft.indexOf(parts[i] + '> ', cursor + 2)
+    if (next < cursor + 2 || !draft.startsWith(parts[i], next)) return false
+    cursor = next + parts[i].length
+  }
+  return true
+}
+
+/**
+ * Project a Lexical-backed composer editor DOM into flat text with chip/quote atoms (`U+FFFC`),
+ * matching chip labels for `<RefinementReview>`, and protected ranges for read-only text refs.
+ */
+export function projectComposerDraft(editor: HTMLElement, state: ComposerInputState): ProjectedComposerDraft | undefined {
+  if (!editor.isContentEditable || editor.hasAttribute('data-composer-composing')
+    || state.phase !== 'plain' || state.draft.startsWith('/')) return
+  let text = '', reference = 0
+  const fragments = ['']
+  const chips: string[] = []
+  const protectedRanges: TextRange[] = []
+  const append = (value: string) => { fragments[fragments.length - 1] += value }
+  function visit(node: Node): boolean {
+    if (node.nodeType === 3) {
+      const value = node.nodeValue ?? ''
+      text += value
+      append(value)
+      return true
+    }
+    if (node.nodeType !== 1) return false
+    const el = node as Element
+    if (el.matches('[data-composer-chip]')) {
+      const ref = state.occurrences[reference++]
+      if (!ref || state.draft.slice(ref.offset, ref.offset + ref.length) !== ref.clipboardText) return false
+      text += COMPOSER_ATOM
+      append(ref.clipboardText)
+      chips.push(ref.label ?? (el.textContent?.trim() || '…'))
+    } else if (el.matches('[data-composer-quote]')) {
+      text += COMPOSER_ATOM
+      fragments.push('')
+      chips.push(el.textContent?.trim() || '…')
+    } else if (el.matches('[data-composer-text-ref]')) {
+      const value = el.textContent ?? ''
+      const start = text.length
+      text += value
+      append(value)
+      if (value.length > 0) protectedRanges.push({ start, end: text.length })
+    } else if (el.tagName === 'BR') {
+      if (el.nextSibling) { text += '\n'; append('\n') }
+    } else if (el.matches('[contenteditable=false],[data-composer-command],[data-lexical-decorator]')) {
+      return false
+    } else {
+      for (const child of el.childNodes) if (!visit(child)) return false
+    }
+    return true
+  }
+  for (const block of editor.childNodes) {
+    if (block.previousSibling) { text += '\n'; append('\n') }
+    if (!visit(block)) return
+  }
+  if (reference !== state.occurrences.length || !matchesClipboardParts(fragments, state.draft)) return
+  return { text, revision: state.draftRev, chips, protectedRanges }
+}
+
+/**
+ * Derive minimal sorted plain-text edits between two aligned `PassageDiff` views over `beforeDraft`,
+ * merging adjacent edits on the same line and returning undefined when any changed span crosses chips or line breaks.
+ */
+export function planPlainEdits(
+  beforeDiff: PassageDiff,
+  afterDiff: PassageDiff,
+  baseOffset: number,
+  beforeDraft: string,
+): readonly PlainEdit[] | undefined {
+  if (beforeDiff.length !== afterDiff.length) return
+  const edits: PlainEdit[] = []
+  let cursor = baseOffset
+  for (let i = 0; i < beforeDiff.length; i++) {
+    const oldText = shownText(beforeDiff[i])
+    const newText = shownText(afterDiff[i])
+    if (oldText !== newText) {
+      if (/[\r\n\ufffc]/.test(oldText) || /[\r\n\ufffc]/.test(newText)) return
+      const last = edits.at(-1)
+      const gap = last ? beforeDraft.slice(last.end, cursor) : undefined
+      if (last && gap !== undefined && !/[\r\n\ufffc]/.test(gap)) {
+        edits[edits.length - 1] = { start: last.start, end: cursor + oldText.length, text: last.text + gap + newText }
+      } else {
+        edits.push({ start: cursor, end: cursor + oldText.length, text: newText })
+      }
+    }
+    cursor += oldText.length
+  }
+  return edits.length ? edits : undefined
+}
+
+function applyPlainEditsToText(draft: string, edits: readonly PlainEdit[]): string {
+  let result = draft
+  for (let i = edits.length - 1; i >= 0; i--) {
+    const edit = edits[i]
+    result = result.slice(0, edit.start) + edit.text + result.slice(edit.end)
+  }
+  return result
 }
 
 function details(outcome?: PassageOutcome): RefinementDetails {
@@ -273,7 +463,8 @@ export async function runRefinement(
   if (signal.aborted) return { status: 'cancelled' }
   if (result.status === 'polished') {
     if (typeof result.text !== 'string' || !result.text.trim()) return { status: 'failed' }
-    if (result.text === original) return { status: 'unchanged', ...details(result) }
+    const hasSuggestions = reviewFromTrace(result.trace, original, result.text)?.suggestions.some(s => !s.superseded) ?? false
+    if (result.text === original && !hasSuggestions) return { status: 'unchanged', ...details(result) }
     const items = Array.isArray(result.items)
       ? result.items.filter(pair => typeof pair?.before === 'string' && typeof pair.after === 'string') : []
     const trace = matchesTrace(result.trace, original, result.text) ? result.trace : undefined
@@ -357,7 +548,6 @@ function localChangeLength(before: string, after: string, change: ExternalChange
 }
 
 function rebasePassage(anchor: PassageAnchor, diff: PassageDiff, draft: DraftSnapshot, change: ExternalChange) {
-  if (localChangeLength(anchor.draft, draft.text, change) > MAX_LOCAL_EDIT) return
   const { start, end } = anchor
   const delta = draft.text.length - anchor.draft.length
   const oldEmpty = change.oldStart === change.oldEnd
@@ -385,6 +575,7 @@ function rebasePassage(anchor: PassageAnchor, diff: PassageDiff, draft: DraftSna
     nextStart = start
     nextEnd = end + delta
   } else return
+  if (localChangeLength(anchor.draft, draft.text, change) > MAX_LOCAL_EDIT) return
   const localStart = change.oldStart - start, localEnd = change.oldEnd - start
   const replacement = draft.text.slice(change.newStart, change.newEnd)
   const nextDiff = rebaseDiff(diff, localStart, localEnd, replacement)
@@ -526,7 +717,8 @@ function mergePending(
   }
 }
 
-function toAction({ plan, original, outcome, diff, pending, selected, anchor, reviewing }: PassageEntry): DictationAction {
+function toAction({ plan, original, outcome, diff, pending, selected, anchor, reviewing }: PassageEntry): DictationAction | undefined {
+  if (!pending && diff && !reviewing && !hasReviewableEdit(diff)) return
   const items = outcome?.status === 'polished' ? outcome.items ?? [] : []
   const kind: RefinementActionKind = pending ? 'busy'
     : diff ? (isRestored(diff) ? 'redo' : 'undo')
@@ -543,6 +735,11 @@ function toAction({ plan, original, outcome, diff, pending, selected, anchor, re
   }
 }
 
+function actionSignature(action: DictationAction | undefined): string {
+  if (!action) return ''
+  return `${action.kind}|${action.model}|${action.review ? 'open' : ''}|${action.glossary?.label ?? ''}|${action.glossary?.count ?? 0}`
+}
+
 /** Shared single-passage refinement controller for both native and custom editors. */
 export function createPassageRefinement(
   surface: () => RefinementSurface,
@@ -551,6 +748,33 @@ export function createPassageRefinement(
   let passage: PassageEntry | undefined
   let pendingScope: PlanScope | undefined
   let offer: SelectionOffer | undefined
+  let glossaryMatch: GlossaryDraftMatch | undefined
+  let glossaryDraft: string | undefined
+  let glossaryError: ((message: string) => void) | undefined
+  let glossaryVerifying: AbortController | undefined
+  let publishedSignature = ''
+
+  function existingEditSpans(entry: PassageEntry | undefined, draft: string): TextRange[] {
+    if (!entry?.diff || !entry.anchor || entry.anchor.draft !== draft) return []
+    const spans: TextRange[] = []
+    let cursor = entry.anchor.start
+    for (const seg of entry.diff) {
+      const len = shownText(seg).length
+      if (seg.kind === 'edit') spans.push({ start: cursor, end: cursor + len })
+      cursor += len
+    }
+    return spans
+  }
+
+  function filteredGlossaryPatches(entry = passage, draft = surface().readDraft()) {
+    if (!glossaryMatch || !draft || glossaryDraft !== draft.text || entry?.pending || entry?.reviewing) return []
+    const occupied = existingEditSpans(entry, draft.text)
+    return glossaryMatch.patches.filter(patch => {
+      if (patch.start < 0 || patch.end <= patch.start || patch.end > draft.text.length) return false
+      if (draft.text.slice(patch.start, patch.end).includes(COMPOSER_ATOM)) return false
+      return !occupied.some(span => patch.start < span.end && span.start < patch.end)
+    })
+  }
 
   /** The selection action, unless the passage is busy, under review or already covers the same text. */
   function offered(): DictationAction | undefined {
@@ -561,33 +785,51 @@ export function createPassageRefinement(
   }
 
   function read(): DictationAction | undefined {
-    return offered() ?? (passage && toAction(passage))
+    const selected = offered()
+    if (selected) return selected
+    const base = passage && toAction(passage)
+    const filtered = filteredGlossaryPatches()
+    const glossary = filtered.length > 0 && glossaryMatch
+      ? { label: glossaryMatch.label || '', count: filtered.length } : undefined
+    if (base) return glossary && !passage?.pending && !passage?.reviewing ? { ...base, glossary } : base
+    if (glossary) return { kind: 'glossary', model: glossary.label, original: '', items: [], glossary }
   }
 
-  const emit = () => publish(read())
+  const emit = () => {
+    const next = read()
+    publishedSignature = actionSignature(next)
+    publish(next)
+  }
 
   /** Replace the offer and publish only when the visible action changes. */
   function setOffer(next: SelectionOffer | undefined) {
-    const before = offered()
     if (offer && offer.request !== next?.request) offer.request.scope?.abort()
     offer = next
-    if (offered() !== before) emit()
+    if (actionSignature(read()) !== publishedSignature) emit()
   }
 
   function clear() {
+    glossaryVerifying?.abort()
+    glossaryVerifying = undefined
     pendingScope?.abort()
     pendingScope = undefined
     setOffer(undefined)
-    if (!passage) return
+    if (!passage) {
+      if (publishedSignature) { publishedSignature = ''; publish() }
+      return
+    }
     const previous = passage
     passage = undefined
     previous.pending?.abort()
     previous.scope?.abort()
+    publishedSignature = ''
     publish()
   }
 
   /** Pause the current passage for a new recording without discarding it until new text lands. */
   function suspend() {
+    glossaryVerifying?.abort()
+    glossaryVerifying = undefined
     pendingScope?.abort()
     pendingScope = undefined
     setOffer(undefined)
@@ -672,26 +914,59 @@ export function createPassageRefinement(
     return range
   }
 
-  function replaceDiff(entry: PassageEntry, diff: PassageDiff, outcome = entry.outcome) {
+  function replaceDiff(entry: PassageEntry, diff: PassageDiff, outcome = entry.outcome, prior = entry.prior) {
     const text = passageText(diff)
     const range = sync()
     if (!range || passage !== entry) return
     const host = surface()
     if (host.isLocked?.()) return clear()
-    const draft = host.readDraft()?.text ?? ''
-    const result = host.replace(text, range)
+    const currentDraft = host.readDraft()
+    const draft = currentDraft?.text ?? ''
+    const merged = prior && prior.draft === draft
+      ? mergePassageDiffs(
+        prior.draft,
+        { start: prior.anchor.start, end: prior.anchor.end, diff: prior.diff },
+        { origStart: prior.origStart, origEnd: prior.origEnd, diff },
+        prior.mode,
+      )
+      : undefined
+    const nextDiff = merged ? merged.diff : diff
+    if (text === draft.slice(range.start, range.end)) {
+      entry.anchor = merged
+        ? { draft, fragment: passageText(merged.diff), start: merged.start, end: merged.end, revision: currentDraft?.revision }
+        : { draft, fragment: text, start: range.start, end: range.end, revision: currentDraft?.revision }
+      entry.pendingAnchor = undefined
+      entry.prior = undefined
+      entry.diff = nextDiff
+      entry.outcome = outcome
+      emit()
+      return
+    }
+    const slice = draft.slice(range.start, range.end)
+    const beforeDiff = entry.diff && passageText(entry.diff) === slice ? entry.diff
+      : passageText(restoreAll(diff, true)) === slice ? restoreAll(diff, true) : undefined
+    const planned = host.replaceEdits && beforeDiff ? planPlainEdits(beforeDiff, diff, range.start, draft) : undefined
+    const result = planned ? host.replaceEdits!(planned, range.revision) : host.replace(text, range)
     if (passage !== entry) return
     if (result.kind === 'failed') return clear()
-    if (result.kind === 'applied') { entry.anchor = result.anchor; entry.pendingAnchor = undefined }
-    else {
+    if (result.kind === 'applied') {
+      entry.anchor = merged
+        ? { draft: result.anchor.draft, fragment: passageText(merged.diff), start: merged.start, end: merged.end, revision: result.anchor.revision }
+        : result.anchor
+      entry.pendingAnchor = undefined
+    } else {
       // The editor reports its new text later. Repeated wording stays traceable while that text matches this edit.
       const { fragment } = result.pending
-      const next = draft.slice(0, range.start) + fragment + draft.slice(range.end)
+      const next = planned ? applyPlainEditsToText(draft, planned) : draft.slice(0, range.start) + fragment + draft.slice(range.end)
       entry.pendingAnchor = {
-        ...result.pending, expected: { draft: next, fragment, start: range.start, end: range.start + fragment.length },
+        ...result.pending,
+        expected: merged
+          ? { draft: next, fragment: passageText(merged.diff), start: merged.start, end: merged.end }
+          : { draft: next, fragment, start: range.start, end: range.start + fragment.length },
       }
     }
-    entry.diff = diff
+    entry.prior = undefined
+    entry.diff = nextDiff
     entry.outcome = outcome
     emit()
   }
@@ -740,13 +1015,111 @@ export function createPassageRefinement(
     else void next.plan.then(load, () => {})
   }
 
+  /** Update the proactive glossary match candidate without mutating the draft. */
+  function proactive(match: GlossaryDraftMatch | undefined, onError?: (message: string) => void) {
+    glossaryMatch = match
+    glossaryDraft = match ? surface().readDraft()?.text : undefined
+    glossaryError = onError
+    if (actionSignature(read()) !== publishedSignature) emit()
+  }
+
+  /** Fold proactive glossary suggestions into the unified diff ledger and open in-place review. */
+  async function applyGlossary() {
+    if (glossaryVerifying || !glossaryMatch || surface().isLocked?.()) return
+    sync()
+    if (passage?.pending || passage?.reviewing) return
+    const match = glossaryMatch
+    const draft = surface().readDraft()
+    if (!draft) return
+    const patches = filteredGlossaryPatches(passage, draft)
+    if (!patches.length) return
+    if (patches.some(p => draft.text.slice(p.start, p.end).includes(COMPOSER_ATOM))) return
+    if (match.verify) {
+      const controller = glossaryVerifying = new AbortController()
+      let ok = false
+      try { ok = await match.verify(controller.signal) }
+      catch { ok = false }
+      finally { if (glossaryVerifying === controller) glossaryVerifying = undefined }
+      if (controller.signal.aborted) return
+      const latest = surface().readDraft()
+      if (!ok || !latest || latest.text !== draft.text || surface().isLocked?.()) {
+        if (!ok && match.errorNotice) glossaryError?.(match.errorNotice)
+        return
+      }
+    }
+    sync()
+    const currentDraft = surface().readDraft()
+    if (!currentDraft || currentDraft.text !== draft.text || passage?.pending || passage?.reviewing) return
+    const sliceStart = patches[0].start
+    const sliceEnd = patches[patches.length - 1].end
+    const slice = draft.text.slice(sliceStart, sliceEnd)
+    const shifted = patches.map(patch => ({
+      start: patch.start - sliceStart,
+      end: patch.end - sliceStart,
+      to: patch.to,
+      preselect: patch.preselect,
+      meta: { source: patch.source, ...(patch.muteKey ? { ruleKey: patch.muteKey } : {}) },
+    }))
+    const output = applyPatches(slice, shifted)
+    const trace: RefinementTrace = {
+      original: slice,
+      output,
+      aborted: false,
+      steps: [{
+        nodeId: 'glossary',
+        morphismId: 'glossary-suggestions',
+        status: output === slice ? 'unchanged' : 'applied',
+        before: slice,
+        after: output,
+        patches: shifted,
+        meta: [],
+        durationMs: 0,
+      }],
+    }
+    const plan: VoiceRefinement = {
+      model: match.label || '',
+      stepTitle: id => match.sourceTitle?.(id) ?? id,
+      refine: async () => ({ status: 'polished', text: output, trace }),
+    }
+    const outcome: Polished = { status: 'polished', text: output, trace }
+    const prior: PriorLedger | undefined = passage?.diff && passage.anchor && passage.diff.some(s => s.kind === 'edit')
+      && passage.anchor.draft === draft.text
+      ? { draft: draft.text, anchor: passage.anchor, diff: passage.diff, origStart: sliceStart, origEnd: sliceEnd, mode: 'overlay' }
+      : undefined
+    const settled = settle(plan, slice, outcome)
+    const entry: PassageEntry = {
+      plan,
+      original: slice,
+      reviewing: true,
+      anchor: { draft: draft.text, fragment: slice, start: sliceStart, end: sliceEnd, revision: draft.revision },
+      prior,
+    }
+    pendingScope?.abort()
+    pendingScope = undefined
+    passage?.pending?.abort()
+    passage?.scope?.abort()
+    setOffer(undefined)
+    passage = entry
+    replaceDiff(entry, settled.diff, settled.outcome, prior)
+  }
+
   async function apply(trigger: 'manual' | 'auto' = 'manual') {
     const selected = offered() && offer
     if (selected?.plan) {
+      // Preserve any surviving edits so selection refinement accumulates into one ledger.
+      const prior: PriorLedger | undefined = passage?.diff && passage.anchor && passage.diff.some(s => s.kind === 'edit')
+        && passage.anchor.draft === selected.anchor.draft
+        ? {
+          draft: selected.anchor.draft, anchor: passage.anchor, diff: passage.diff,
+          origStart: selected.anchor.start, origEnd: selected.anchor.end, mode: 'overlay',
+        }
+        : undefined
       // The new passage takes over the plan scope along with the selected text.
       offer = undefined
       attach({ plan: selected.plan, original: selected.anchor.fragment, showing: 'original', scope: selected.request.scope },
-        { anchor: selected.anchor }, true)
+        { anchor: selected.anchor }, true, undefined, prior)
+    } else if (!passage || read()?.kind === 'glossary') {
+      return applyGlossary()
     }
     if (!passage) return
     const entry = passage
@@ -760,8 +1133,8 @@ export function createPassageRefinement(
     }
     const range = sync()
     if (!range || passage !== entry || surface().isLocked?.()) return
-    const { kind } = toAction(entry)
-    if (kind !== 'refine' && kind !== 'selection' && kind !== 'failed' && kind !== 'timeout') return
+    const action = toAction(entry)
+    if (!action || (action.kind !== 'refine' && action.kind !== 'selection' && action.kind !== 'failed' && action.kind !== 'timeout')) return
     const pending = entry.pending = new AbortController()
     emit()
     const stop = entry.scope ? AbortSignal.any([entry.scope.signal, pending.signal]) : pending.signal
@@ -788,8 +1161,18 @@ export function createPassageRefinement(
     target: { anchor: PassageAnchor } | { pending: PendingAnchor },
     selected = false,
     continueAt?: ContinuationPoint,
+    explicitPrior?: PriorLedger,
   ) {
     const previous = !selected && canContinue(passage, continueAt) ? passage : undefined
+    const prior: PriorLedger | undefined = explicitPrior ?? (!previous && !selected && passage?.diff && passage.anchor
+      && passage.diff.some(s => s.kind === 'edit') && continueAt
+      && (continueAt.draft === undefined || continueAt.draft === passage.anchor.draft)
+      && continueAt.start >= 0 && continueAt.end <= passage.anchor.draft.length
+      ? {
+        draft: passage.anchor.draft, anchor: passage.anchor, diff: passage.diff,
+        origStart: continueAt.start, origEnd: continueAt.end, mode: 'replace',
+      }
+      : undefined)
     pendingScope?.abort()
     pendingScope = undefined
     passage?.pending?.abort()
@@ -798,13 +1181,49 @@ export function createPassageRefinement(
     const entry: PassageEntry = {
       plan, scope, original, selected, reviewing: false,
       ...(outcome?.status === 'polished' ? settle(plan, original, outcome, showing === 'original') : { outcome }),
+      ...(prior ? { prior } : {}),
     }
     if ('anchor' in target) {
       entry.anchor = target.anchor
       if (previous) Object.assign(entry, mergeAnchored(previous, entry, target.anchor, continueAt?.joinPrefix))
+      else if (prior && entry.diff && target.anchor.fragment === passageText(entry.diff)) {
+        const merged = mergePassageDiffs(
+          prior.draft,
+          { start: prior.anchor.start, end: prior.anchor.end, diff: prior.diff },
+          { origStart: prior.origStart, origEnd: prior.origEnd, diff: entry.diff },
+          prior.mode,
+        )
+        if (merged && target.anchor.draft.slice(merged.start, merged.end) === passageText(merged.diff)) {
+          entry.diff = merged.diff
+          entry.anchor = { ...target.anchor, fragment: passageText(merged.diff), start: merged.start, end: merged.end }
+          entry.prior = undefined
+        }
+      }
     } else {
       const continuation = previous && mergePending(previous, entry, target.pending, continueAt?.joinPrefix)
-      entry.pendingAnchor = continuation ? { ...target.pending, continuation } : target.pending
+      if (continuation) {
+        entry.pendingAnchor = { ...target.pending, continuation }
+      } else if (prior && entry.diff && target.pending.fragment === passageText(entry.diff)) {
+        const merged = mergePassageDiffs(
+          prior.draft,
+          { start: prior.anchor.start, end: prior.anchor.end, diff: prior.diff },
+          { origStart: prior.origStart, origEnd: prior.origEnd, diff: entry.diff },
+          prior.mode,
+        )
+        const next = prior.draft.slice(0, prior.origStart) + target.pending.fragment + prior.draft.slice(prior.origEnd)
+        if (merged && next.slice(merged.start, merged.end) === passageText(merged.diff)) {
+          entry.diff = merged.diff
+          entry.prior = undefined
+          entry.pendingAnchor = {
+            ...target.pending,
+            expected: { draft: next, fragment: passageText(merged.diff), start: merged.start, end: merged.end },
+          }
+        } else {
+          entry.pendingAnchor = target.pending
+        }
+      } else {
+        entry.pendingAnchor = target.pending
+      }
     }
     passage = entry
     if ('anchor' in target && !sync()) return
@@ -841,7 +1260,7 @@ export function createPassageRefinement(
     emit()
   }
 
-  return { clear, suspend, sync, select, toggle, review, apply: () => apply('manual'), attach, acceptLatePlan, read }
+  return { clear, suspend, sync, select, proactive, toggle, review, apply: () => apply('manual'), applyGlossary, attach, acceptLatePlan, read }
 }
 
 export type PassageRefinement = ReturnType<typeof createPassageRefinement>
