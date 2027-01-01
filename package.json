@@ -52,8 +52,13 @@
   "dsh": {
     "build": {
       "bundleEntries": {
-        "entries": ["src/refinement.ts", "src/passage-diff.ts"],
-        "external": ["./passage-diff.js"]
+        "entries": [
+          "src/refinement.ts",
+          "src/passage-diff.ts"
+        ],
+        "external": [
+          "./passage-diff.js"
+        ]
       }
     }
   },
