@@ -23,4 +23,4 @@ Package-specific rules for `@miorin/dsh-voice-dictation`, supplementing the encl
   Only the React entry uses `@types/react` during development.
 - Published type declarations must not leak `@deepseek-ai/*` or Node ambient declarations to consumers.
   Keep the core entry independent of React types.
-  Run `npm run check` before delivery.
+  Run `pnpm run check` before delivery.

@@ -126,4 +126,4 @@ return <VoiceControls voice={voice} />
 `review(true)` 开始对照，此时 `action.review` 给出这一段前后的文字。
 使用方处理键盘、页面隐藏和卸载时的取消。
 
-在包目录运行 `npm run check` 检查构建、类型、测试和产物一致性。
+在包目录运行 `pnpm run check` 检查构建、类型、测试和产物一致性。
